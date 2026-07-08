@@ -1,0 +1,930 @@
+from datetime import datetime
+import os
+from sqlalchemy import (
+    create_engine,
+    Column,
+    Integer,
+    String,
+    Float,
+    DateTime,
+    Boolean,
+    ForeignKey,
+    Text,
+    Date,
+    event,
+    text,
+    UniqueConstraint,
+    Index,
+)
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+_APP_ENV = (os.getenv("BIZTRACK_ENV") or os.getenv("APP_ENV") or "").strip().lower()
+_IS_PROD = _APP_ENV in {"prod", "production"}
+_ENV_DB_URL = os.getenv("BIZTRACK_DATABASE_URL") or os.getenv("DATABASE_URL")
+
+if _ENV_DB_URL:
+    DATABASE_URL = _ENV_DB_URL
+else:
+    # Keep legacy DB automatically to avoid data split after rename.
+    DATABASE_URL = "sqlite:///zenith.db" if os.path.exists("zenith.db") else "sqlite:///biztrack.db"
+
+if _IS_PROD:
+    if not _ENV_DB_URL:
+        raise RuntimeError(
+            "Production mode requires DATABASE_URL (or BIZTRACK_DATABASE_URL). "
+            "Refusing SQLite fallback."
+        )
+    if not DATABASE_URL.startswith("postgresql"):
+        raise RuntimeError(
+            "Production mode requires a PostgreSQL DATABASE_URL "
+            "(expected URL starting with 'postgresql')."
+        )
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+# ── Multi-tenant core ─────────────────────────────────────────────────────────
+
+class OrganizationRow(Base):
+    __tablename__ = "organizations"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(200), nullable=False)
+    slug = Column(String(80), nullable=False, unique=True)
+    business_type = Column(String(100), nullable=False, default="Other")
+    currency = Column(String(50), nullable=False, default="USD")
+    timezone = Column(String(64), nullable=False, default="UTC")
+    vat_percent = Column(Float, default=16.0)
+    default_invoice_due_days = Column(Integer, nullable=False, default=30)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+    settings_json = Column(Text, default="{}")
+
+
+class OrganizationMemberRow(Base):
+    __tablename__ = "organization_members"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=False, index=True
+    )
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    role = Column(String(50), nullable=False)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "user_id", name="uq_org_member"),
+    )
+
+
+# ── Auth (global identity) ────────────────────────────────────────────────────
+
+class UserRow(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    full_name = Column(String(200), nullable=False)
+    email = Column(String(200), nullable=False, unique=True)
+    password_hash = Column(String(500), nullable=False)
+    role = Column(String(50), nullable=False, default="sales")
+    is_active = Column(Boolean, default=True)
+    discount_percentage = Column(Float, default=0.0)
+    discount_enabled = Column(Boolean, default=False)
+    mfa_secret = Column(String(64), default="")
+    mfa_enabled = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class BusinessProfileRow(Base):
+    """Legacy one-to-one profile; superseded by organizations + members."""
+
+    __tablename__ = "business_profiles"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    business_name = Column(String(200), nullable=False)
+    business_type = Column(String(100), nullable=False)
+    currency = Column(String(50), nullable=False)
+    vat_percent = Column(Float, default=16.0)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ExpenseLimitRow(Base):
+    __tablename__ = "expense_limits"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    role = Column(String(50), nullable=True)
+    category = Column(String(100), nullable=False, default="all")
+    daily = Column(Float, default=0)
+    monthly = Column(Float, default=0)
+    yearly = Column(Float, default=0)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+# ── Inventory / Sales / Expenses ─────────────────────────────────────────────
+
+class ProductRow(Base):
+    __tablename__ = "products"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "name", name="uq_org_product_name"),
+        Index("ix_products_org", "organization_id"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    name = Column(String(200), nullable=False)
+    price = Column(Float, nullable=False)
+    cost_price = Column(Float, nullable=False)
+    stock = Column(Integer, nullable=False, default=0)
+    initial_stock = Column(Integer, nullable=False, default=0)
+    min_stock = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class InventoryTransferRow(Base):
+    """Cross-workspace inventory: pending until destination workspace admin approves."""
+
+    __tablename__ = "inventory_transfers"
+    __table_args__ = (
+        Index("ix_inv_xfer_from", "from_organization_id"),
+        Index("ix_inv_xfer_to", "to_organization_id"),
+        Index("ix_inv_xfer_status", "status"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    from_organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=False, index=True
+    )
+    to_organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=False, index=True
+    )
+    # pending → approved (stock moved) | rejected (dest admin) | cancelled (source admin)
+    status = Column(String(30), nullable=False, default="pending")
+    note = Column(Text, default="")
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+    approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+
+
+class InventoryTransferLineRow(Base):
+    __tablename__ = "inventory_transfer_lines"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    transfer_id = Column(
+        Integer,
+        ForeignKey("inventory_transfers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    from_product_id = Column(Integer, nullable=False)
+    product_name = Column(String(200), nullable=False)
+    quantity = Column(Integer, nullable=False)
+    unit_price = Column(Float, nullable=False, default=0.0)
+    unit_cost_price = Column(Float, nullable=False, default=0.0)
+
+
+class SaleRow(Base):
+    __tablename__ = "sales"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    product_id = Column(Integer, nullable=False)
+    product_name = Column(String(200), nullable=False)
+    quantity = Column(Integer, nullable=False)
+    unit_price = Column(Float, nullable=False)
+    unit_cost = Column(Float, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class DiscountRequestRow(Base):
+    __tablename__ = "discount_requests"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    product_id = Column(Integer, nullable=False)
+    product_name = Column(String(200), nullable=False)
+    quantity = Column(Integer, nullable=False)
+    requested_price = Column(Float, nullable=False)
+    regular_price = Column(Float, nullable=False)
+    discount_percentage = Column(Float, nullable=False)
+    requested_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    status = Column(String(50), nullable=False, default="pending")
+    approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ExpenseRow(Base):
+    __tablename__ = "expenses"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    title = Column(String(300), nullable=False)
+    amount = Column(Float, nullable=False)
+    category = Column(String(100), nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class InvoiceRow(Base):
+    __tablename__ = "invoices"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "invoice_number", name="uq_org_invoice_number"
+        ),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    invoice_number = Column(String(50), nullable=False)
+    customer_name = Column(String(200), nullable=False)
+    customer_email = Column(String(200), default="")
+    customer_address = Column(String(500), default="")
+    due_date = Column(Date, nullable=True)
+    discount_percent = Column(Float, default=0.0)
+    status = Column(String(50), default="Draft")
+    vat_percent = Column(Float, default=16.0)
+    notes = Column(String(1000), default="")
+    pdf_path = Column(String(500), default="")
+    pdf_generated_at = Column(DateTime, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class InvoiceLineRow(Base):
+    __tablename__ = "invoice_lines"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False)
+    product_id = Column(Integer, nullable=False)
+    product_name = Column(String(200), nullable=False)
+    description = Column(String(500), default="")
+    quantity = Column(Float, nullable=False)
+    unit_price = Column(Float, nullable=False)
+
+
+# ── Accounts Module ───────────────────────────────────────────────────────────
+
+class AccountRow(Base):
+    __tablename__ = "accounts"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "code", name="uq_org_account_code"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    code = Column(String(20), nullable=False)
+    name = Column(String(200), nullable=False)
+    type = Column(String(50), nullable=False)
+    parent_id = Column(Integer, ForeignKey("accounts.id"), nullable=True)
+    currency = Column(String(10), default="USD")
+    is_active = Column(Boolean, default=True)
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class JournalEntryRow(Base):
+    __tablename__ = "journal_entries"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "reference", name="uq_org_je_ref"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    reference = Column(String(50), nullable=False)
+    date = Column(Date, nullable=False)
+    description = Column(String(500), nullable=False)
+    status = Column(String(20), default="draft")
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class JournalLineRow(Base):
+    __tablename__ = "journal_lines"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    entry_id = Column(Integer, ForeignKey("journal_entries.id"), nullable=False)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False)
+    label = Column(String(300), default="")
+    debit = Column(Float, default=0.0)
+    credit = Column(Float, default=0.0)
+    currency = Column(String(10), default="USD")
+
+
+class BillRow(Base):
+    __tablename__ = "bills"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "bill_number", name="uq_org_bill_num"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    bill_number = Column(String(50), nullable=False)
+    vendor_name = Column(String(200), nullable=False)
+    amount = Column(Float, nullable=False)
+    due_date = Column(Date, nullable=True)
+    status = Column(String(30), default="unpaid")
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True)
+    notes = Column(Text, default="")
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class BankAccountRow(Base):
+    __tablename__ = "bank_accounts"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    name = Column(String(200), nullable=False)
+    bank_name = Column(String(200), nullable=False)
+    account_no = Column(String(100), nullable=False)
+    currency = Column(String(10), default="USD")
+    balance = Column(Float, default=0.0)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class BankTransactionRow(Base):
+    __tablename__ = "bank_transactions"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=False)
+    date = Column(Date, nullable=False)
+    description = Column(String(300), nullable=False)
+    amount = Column(Float, nullable=False)
+    type = Column(String(20), nullable=False)
+    is_reconciled = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class BudgetRow(Base):
+    __tablename__ = "budgets"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    name = Column(String(200), nullable=False)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True)
+    category = Column(String(100), default="")
+    period = Column(String(20), nullable=False)
+    amount = Column(Float, nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class AssetRow(Base):
+    __tablename__ = "assets"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    name = Column(String(200), nullable=False)
+    asset_type = Column(String(100), nullable=False)
+    purchase_date = Column(Date, nullable=False)
+    purchase_price = Column(Float, nullable=False)
+    salvage_value = Column(Float, default=0.0)
+    useful_life_years = Column(Integer, default=5)
+    depreciation_method = Column(String(30), default="straight_line")
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True)
+    status = Column(String(20), default="active")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class DocumentRow(Base):
+    __tablename__ = "documents"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    title = Column(String(200), nullable=False)
+    agenda = Column(String(100), nullable=False, default="Other")
+    file_name = Column(String(255), nullable=False)
+    file_ext = Column(String(20), nullable=False)
+    stored_path = Column(String(500), nullable=False)
+    file_size_bytes = Column(Integer, default=0)
+    thumbnail_path = Column(String(500), default="")
+    scan_status = Column(String(20), default="pending")
+    notes = Column(Text, default="")
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+# ── HR Module ─────────────────────────────────────────────────────────────────
+
+class DepartmentRow(Base):
+    __tablename__ = "departments"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "name", name="uq_org_dept_name"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    name = Column(String(200), nullable=False)
+    manager_id = Column(Integer, ForeignKey("employees.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class EmployeeRow(Base):
+    __tablename__ = "employees"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "email", name="uq_org_employee_email"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    first_name = Column(String(100), nullable=False)
+    last_name = Column(String(100), nullable=False)
+    email = Column(String(200), nullable=False)
+    phone = Column(String(50), default="")
+    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
+    job_title = Column(String(200), default="")
+    hire_date = Column(Date, nullable=True)
+    status = Column(String(30), default="active")
+    salary = Column(Float, default=0.0)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ContractRow(Base):
+    __tablename__ = "contracts"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
+    type = Column(String(50), nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=True)
+    salary = Column(Float, nullable=False)
+    status = Column(String(20), default="active")
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class AttendanceRow(Base):
+    __tablename__ = "attendance"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
+    date = Column(Date, nullable=False)
+    check_in = Column(DateTime, nullable=True)
+    check_out = Column(DateTime, nullable=True)
+    hours = Column(Float, default=0.0)
+    status = Column(String(20), default="present")
+    notes = Column(String(300), default="")
+
+
+class LeaveTypeRow(Base):
+    __tablename__ = "leave_types"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    name = Column(String(100), nullable=False)
+    days_per_year = Column(Integer, default=0)
+    is_paid = Column(Boolean, default=True)
+
+
+class LeaveRequestRow(Base):
+    __tablename__ = "leave_requests"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
+    leave_type_id = Column(Integer, ForeignKey("leave_types.id"), nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    days = Column(Float, nullable=False)
+    reason = Column(Text, default="")
+    status = Column(String(20), default="pending")
+    approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class PayrollRunRow(Base):
+    __tablename__ = "payroll_runs"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "period", name="uq_org_payroll_period"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    period = Column(String(20), nullable=False)
+    status = Column(String(20), default="draft")
+    total = Column(Float, default=0.0)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class PayslipRow(Base):
+    __tablename__ = "payslips"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    payroll_id = Column(Integer, ForeignKey("payroll_runs.id"), nullable=False)
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
+    basic_salary = Column(Float, default=0.0)
+    allowances = Column(Float, default=0.0)
+    deductions = Column(Float, default=0.0)
+    net_pay = Column(Float, default=0.0)
+    status = Column(String(20), default="draft")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class JobPostingRow(Base):
+    __tablename__ = "job_postings"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    title = Column(String(200), nullable=False)
+    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
+    description = Column(Text, default="")
+    requirements = Column(Text, default="")
+    status = Column(String(20), default="open")
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ApplicantRow(Base):
+    __tablename__ = "applicants"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    job_id = Column(Integer, ForeignKey("job_postings.id"), nullable=False)
+    name = Column(String(200), nullable=False)
+    email = Column(String(200), nullable=False)
+    phone = Column(String(50), default="")
+    stage = Column(String(50), default="new")
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class AppraisalRow(Base):
+    __tablename__ = "appraisals"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
+    reviewer_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    period = Column(String(30), nullable=False)
+    score = Column(Float, default=0.0)
+    feedback = Column(Text, default="")
+    status = Column(String(20), default="draft")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ExpenseClaimRow(Base):
+    __tablename__ = "expense_claims"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
+    title = Column(String(300), nullable=False)
+    amount = Column(Float, nullable=False)
+    category = Column(String(100), nullable=False)
+    date = Column(Date, nullable=False)
+    receipt_note = Column(String(500), default="")
+    status = Column(String(20), default="draft")
+    approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class CompanyLogoRow(Base):
+    __tablename__ = "company_logos"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, unique=True, index=True
+    )
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    file_name = Column(String(255), nullable=False)
+    stored_path = Column(String(500), nullable=False)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class StaffDocumentRow(Base):
+    __tablename__ = "staff_documents"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    title = Column(String(300), nullable=False)
+    doc_type = Column(String(50), nullable=False)
+    file_name = Column(String(255), nullable=False)
+    stored_path = Column(String(500), nullable=False)
+    file_size_bytes = Column(Integer, default=0)
+    thumbnail_path = Column(String(500), default="")
+    scan_status = Column(String(20), default="pending")
+    notes = Column(Text, default="")
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    recipient_role = Column(String(50), nullable=True)
+    status = Column(String(30), default="pending")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class LetterTemplateRow(Base):
+    __tablename__ = "letter_templates"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    title = Column(String(300), nullable=False)
+    department = Column(String(100), nullable=False, default="all")
+    template_type = Column(String(100), nullable=False)
+    file_name = Column(String(255), nullable=False)
+    stored_path = Column(String(500), nullable=False)
+    file_size_bytes = Column(Integer, default=0)
+    thumbnail_path = Column(String(500), default="")
+    scan_status = Column(String(20), default="pending")
+    notes = Column(Text, default="")
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ClaimRoutingRow(Base):
+    __tablename__ = "claim_routing"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    from_role = Column(String(50), nullable=False)
+    to_role = Column(String(50), nullable=False)
+    created_at = Column(DateTime, default=datetime.now)
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "from_role", name="uq_org_claim_route_from"
+        ),
+    )
+
+
+class ReportRunRow(Base):
+    __tablename__ = "report_runs"
+    __table_args__ = (
+        Index("ix_report_runs_org_generated", "organization_id", "generated_at"),
+        Index("ix_report_runs_family_type", "report_family", "report_type"),
+        Index("ix_report_runs_uuid", "run_uuid"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_uuid = Column(String(64), nullable=False, unique=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    generated_by = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    report_family = Column(String(80), nullable=False)
+    report_type = Column(String(120), nullable=False)
+    export_format = Column(String(30), nullable=False, default="excel")
+    report_name = Column(String(200), nullable=False, default="Report")
+    workspace_name = Column(String(200), nullable=False, default="")
+    department_name = Column(String(200), nullable=False, default="")
+    filters_json = Column(Text, default="{}")
+    summary_json = Column(Text, default="{}")
+    row_count = Column(Integer, nullable=False, default=0)
+    file_name = Column(String(255), nullable=False, default="")
+    created_at = Column(DateTime, default=datetime.now)
+    generated_at = Column(DateTime, default=datetime.now)
+
+
+class ReportRecordRow(Base):
+    __tablename__ = "report_records"
+    __table_args__ = (
+        Index("ix_report_records_run_row", "report_run_id", "row_index"),
+        Index("ix_report_records_type_time", "record_type", "event_timestamp"),
+        Index("ix_report_records_status", "status"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    report_run_id = Column(
+        Integer,
+        ForeignKey("report_runs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    row_index = Column(Integer, nullable=False, default=0)
+    report_family = Column(String(80), nullable=False, default="")
+    report_type = Column(String(120), nullable=False, default="")
+    source_module = Column(String(80), nullable=False, default="")
+    record_type = Column(String(80), nullable=False, default="")
+    record_id = Column(String(120), nullable=False, default="")
+    reference = Column(String(200), nullable=False, default="")
+    event_timestamp = Column(DateTime, nullable=True)
+    event_date = Column(Date, nullable=True)
+    due_date = Column(Date, nullable=True)
+    period_label = Column(String(120), nullable=False, default="")
+    actor_user_id = Column(Integer, nullable=True)
+    actor_name = Column(String(200), nullable=False, default="")
+    owner_name = Column(String(200), nullable=False, default="")
+    status = Column(String(80), nullable=False, default="")
+    category = Column(String(120), nullable=False, default="")
+    currency = Column(String(40), nullable=False, default="")
+    amount = Column(Float, nullable=True)
+    quantity = Column(Float, nullable=True)
+    qty_in_stock = Column(Float, nullable=True)
+    initial_stock = Column(Float, nullable=True)
+    min_stock = Column(Float, nullable=True)
+    debit_total = Column(Float, nullable=True)
+    credit_total = Column(Float, nullable=True)
+    metric_value = Column(Float, nullable=True)
+    item_name = Column(String(255), nullable=False, default="")
+    customer_name = Column(String(255), nullable=False, default="")
+    vendor_name = Column(String(255), nullable=False, default="")
+    employee_name = Column(String(255), nullable=False, default="")
+    document_title = Column(String(255), nullable=False, default="")
+    opportunity_title = Column(String(255), nullable=False, default="")
+    contact_name = Column(String(255), nullable=False, default="")
+    notes = Column(Text, default="")
+    payload_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class UploadSessionRow(Base):
+    """Direct-to-storage upload session (presigned URL / multipart)."""
+    __tablename__ = "upload_sessions"
+    __table_args__ = (
+        Index("ix_upload_sessions_org_status", "organization_id", "status"),
+        Index("ix_upload_sessions_token", "session_token"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    session_token = Column(String(64), nullable=False, unique=True)
+    category = Column(String(40), nullable=False, default="document")
+    file_name = Column(String(255), nullable=False)
+    content_type = Column(String(120), default="")
+    size_bytes = Column(Integer, nullable=False, default=0)
+    storage_key = Column(String(500), nullable=False)
+    stored_uri = Column(String(500), nullable=False, default="")
+    thumbnail_key = Column(String(500), default="")
+    thumbnail_uri = Column(String(500), default="")
+    upload_mode = Column(String(20), default="single")  # single | multipart
+    multipart_upload_id = Column(String(200), default="")
+    status = Column(String(30), default="pending")  # pending|uploaded|processing|ready|failed|infected
+    scan_status = Column(String(20), default="pending")  # pending|clean|infected|skipped|error
+    scan_detail = Column(Text, default="")
+    metadata_json = Column(Text, default="{}")
+    error_message = Column(Text, default="")
+    expires_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class JobRow(Base):
+    """Background job queue (PDF / export / bulk operations)."""
+    __tablename__ = "background_jobs"
+    __table_args__ = (
+        Index("ix_jobs_status_created", "status", "created_at"),
+        Index("ix_jobs_org_created", "organization_id", "created_at"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    job_type = Column(String(80), nullable=False)
+    status = Column(String(20), nullable=False, default="pending")
+    payload_json = Column(Text, default="{}")
+    result_json = Column(Text, default="")
+    error_message = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class AuditLogRow(Base):
+    """Security audit trail — who did what, when."""
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_org_created", "organization_id", "created_at"),
+        Index("ix_audit_action", "action"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    action = Column(String(80), nullable=False)
+    resource_type = Column(String(80), default="")
+    resource_id = Column(String(120), default="")
+    details = Column(Text, default="")
+    ip_address = Column(String(64), default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+def _block_audit_log_mutation(_mapper, _connection, _target) -> None:
+    raise ValueError("Audit logs are immutable and cannot be modified or deleted.")
+
+
+from sqlalchemy import event
+
+event.listen(AuditLogRow, "before_update", _block_audit_log_mutation)
+event.listen(AuditLogRow, "before_delete", _block_audit_log_mutation)
+
+
+_ENGINE_KWARGS: dict = {"echo": False}
+if DATABASE_URL.startswith("sqlite"):
+    _ENGINE_KWARGS["connect_args"] = {"check_same_thread": False}
+else:
+    # PostgreSQL pool tuning for multi-tenant production (~5k orgs / ~15k users).
+    # Use PgBouncer in front when running multiple app instances.
+    _ENGINE_KWARGS.update(
+        pool_size=int(os.getenv("DB_POOL_SIZE", "15")),
+        max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "25")),
+        pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "1800")),
+        pool_pre_ping=os.getenv("DB_POOL_PRE_PING", "true").lower() in ("1", "true", "yes"),
+        pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "30")),
+    )
+
+engine = create_engine(DATABASE_URL, **_ENGINE_KWARGS)
+
+
+if engine.dialect.name == "sqlite":
+    @event.listens_for(engine, "connect")
+    def set_wal(conn, _):
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+
+def _install_rls_session_hook() -> None:
+    """Set PostgreSQL tenant context (SET LOCAL) at the start of each transaction."""
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+    from database.tenant_context import get_tenant_org_id
+
+    @event.listens_for(Session, "after_begin")
+    def _set_rls_context(session, transaction, connection):
+        oid = get_tenant_org_id()
+        if oid is not None:
+            connection.execute(
+                text("SET LOCAL app.current_org_id = :oid"),
+                {"oid": str(int(oid))},
+            )
+
+
+_install_rls_session_hook()
+
+
+def init_db():
+    Base.metadata.create_all(bind=engine)
+    from database.migrations import (
+        migrate_legacy_multitenant,
+        fix_sqlite_legacy_single_column_uniques,
+        normalize_staff_document_recipient_roles,
+        normalize_claim_routing_roles,
+        enforce_postgres_email_constraints,
+        ensure_inventory_transfer_workflow_columns,
+        ensure_product_initial_stock_column,
+        ensure_invoice_discount_column,
+        ensure_invoice_pdf_columns,
+        ensure_company_logo_user_id,
+        ensure_organization_settings_json,
+        ensure_upload_pipeline_columns,
+        ensure_performance_indexes,
+        ensure_mfa_columns,
+        ensure_audit_log_immutability,
+        ensure_postgres_rls,
+    )
+
+    # Legacy schema upgrades are SQLite-specific. Skip them on PostgreSQL.
+    if engine.dialect.name == "sqlite":
+        migrate_legacy_multitenant()
+        fix_sqlite_legacy_single_column_uniques()
+    normalize_staff_document_recipient_roles()
+    normalize_claim_routing_roles()
+    enforce_postgres_email_constraints()
+    ensure_inventory_transfer_workflow_columns()
+    ensure_product_initial_stock_column()
+    ensure_invoice_discount_column()
+    ensure_invoice_pdf_columns()
+    ensure_company_logo_user_id()
+    ensure_organization_settings_json()
+    ensure_upload_pipeline_columns()
+    ensure_performance_indexes()
+    ensure_mfa_columns()
+    ensure_audit_log_immutability()
+    ensure_postgres_rls()
+
+
+def get_session():
+    return SessionLocal()

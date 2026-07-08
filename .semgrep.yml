@@ -1,0 +1,31 @@
+rules:
+  - id: no-hardcoded-secrets
+    languages: [python]
+    message: Possible hardcoded secret — use environment variables
+    severity: WARNING
+    patterns:
+      - pattern-either:
+          - pattern: password = "..."
+          - pattern: secret_key = "..."
+          - pattern: api_key = "..."
+
+  - id: sql-fstring
+    languages: [python]
+    message: Avoid f-string SQL — use parameterized queries
+    severity: ERROR
+    patterns:
+      - pattern: conn.execute(text(f"... {$VAR} ..."))
+      - pattern: db.execute(f"... {$VAR} ...")
+
+  - id: public-upload-mount
+    languages: [python]
+    message: Do not mount uploads as public StaticFiles
+    severity: ERROR
+    pattern: mount("/uploads", StaticFiles(...))
+
+  - id: require-org-filter
+    languages: [python]
+    message: Tenant query should filter by organization_id
+    severity: INFO
+    patterns:
+      - pattern: db.query($MODEL).filter_by(organization_id=...)

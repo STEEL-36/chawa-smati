@@ -1,0 +1,22 @@
+title = "Chawa Smati gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore safe placeholders and example docs"
+paths = [
+  '''\.env\.example$''',
+  '''\.env\.docker\.example$''',
+  '''docs/''',
+  '''deploy/systemd/''',
+  '''scripts/verify_security\.py$''',
+]
+regexes = [
+  '''change-me''',
+  '''CHANGE_ME''',
+  '''USER:PASSWORD''',
+  '''dev-only-download-signing''',
+  '''dev-only-qr-signing''',
+  '''postgresql\+psycopg://biztrack:\$\{POSTGRES_PASSWORD\}''',
+]

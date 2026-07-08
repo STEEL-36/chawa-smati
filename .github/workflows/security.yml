@@ -1,0 +1,46 @@
+name: Security
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+          pip install pip-audit
+
+      - name: Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: GitHub preflight
+        run: python scripts/github_preflight.py
+
+      - name: Security verification
+        run: python scripts/verify_security.py
+
+      - name: Security pytest suite
+        run: pytest tests/ -q
+
+      - name: Dependency audit (fail on critical)
+        run: pip-audit -r requirements.txt --desc on --fail-on critical
+
+      - name: Semgrep SAST
+        run: |
+          pip install semgrep
+          semgrep --config .semgrep.yml --error --quiet .
