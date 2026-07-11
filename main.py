@@ -151,7 +151,7 @@ def main(page: ft.Page):
     hr_svc    = HRService(auth)
     finance   = FinanceService(sales_svc, expenses, hr_svc)
     accounts.set_finance_service(finance)
-    invoices  = InvoiceService(auth)
+    invoices  = InvoiceService(auth, accounts=accounts)
 
     root = ft.Column(expand=True, spacing=0, tight=True)
     page.add(ft.Container(content=root, expand=True, padding=0))
@@ -1633,6 +1633,11 @@ if __name__ == "__main__":
     for ip in _local_ipv4_addresses():
         print(f"{APP_NAME} web (network):  http://{ip}:{_port}/")
     print(f"Listening on {_host}:{_port}")
+    print(
+        "\n*** DEPRECATED: Flet UI is no longer the supported stack. ***\n"
+        "Use:  python -m backend.run  &&  cd frontend && npm run dev\n"
+        "See README.md\n"
+    )
     from asgi_app import run_server
 
     run_server(main, host=_host, port=_port)

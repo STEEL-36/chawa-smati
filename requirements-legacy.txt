@@ -1,0 +1,3 @@
+# Optional — only if you still run the deprecated Flet UI: python main.py
+-r requirements.txt
+flet==0.84.0

@@ -7,8 +7,9 @@ Thank you for improving Chawa Smati.
 ```bash
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt -r requirements-dev.txt
-python main.py
+pip install -r requirements.txt -r backend/requirements.txt
+python -m backend.run                    # API → http://127.0.0.1:8000
+cd frontend && npm install && npm run dev  # UI → http://127.0.0.1:5173
 ```
 
 ## Before opening a PR

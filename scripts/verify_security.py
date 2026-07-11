@@ -288,11 +288,15 @@ def check_upload_api_hardened() -> None:
 
 
 def check_no_public_uploads_mount() -> None:
-    src = (ROOT / "asgi_app.py").read_text(encoding="utf-8")
-    if 'mount("/uploads", StaticFiles' in src:
-        fail("public_uploads", "uploads directory still publicly mounted")
-    else:
-        ok("public_uploads", "no public /uploads static mount")
+    for rel in ("backend/app/main.py", "asgi_app.py", "legacy/asgi_app.py"):
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        src = path.read_text(encoding="utf-8")
+        if 'mount("/uploads", StaticFiles' in src:
+            fail("public_uploads", f"{rel} still publicly mounts uploads")
+            return
+    ok("public_uploads", "no public /uploads static mount")
 
 
 def check_manager_cannot_create_admin() -> None:

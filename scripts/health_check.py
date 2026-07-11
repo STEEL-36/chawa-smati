@@ -8,7 +8,7 @@ import sys
 import urllib.error
 import urllib.request
 
-DEFAULT_URL = os.getenv("BIZTRACK_HEALTH_URL", "http://127.0.0.1:8080/")
+DEFAULT_URL = os.getenv("BIZTRACK_HEALTH_URL", "http://127.0.0.1:8000/api/health")
 
 
 def main() -> int:
@@ -21,7 +21,7 @@ def main() -> int:
                 print(f"[FAIL] {url} returned HTTP {code}")
                 return 1
             body = resp.read(2048).decode("utf-8", errors="replace")
-            if "Flet" not in body and "<html" not in body.lower():
+            if '"status"' not in body and '"ok"' not in body:
                 print(f"[WARN] {url} HTTP 200 but unexpected body")
     except urllib.error.URLError as e:
         print(f"[FAIL] {url} unreachable: {e}")

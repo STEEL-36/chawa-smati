@@ -76,6 +76,29 @@ def main() -> int:
     else:
         ok("Public self-registration is disabled.")
 
+    jwt_secret = os.getenv("JWT_SECRET", "") or os.getenv("SECRET_KEY", "")
+    jwt_low = jwt_secret.strip().lower()
+    if (
+        len(jwt_secret.strip()) < 32
+        or jwt_low in {
+            "change-me",
+            "change-me-in-production",
+            "changeme",
+            "secret",
+            "password",
+            "biztrack",
+            "dev-only",
+            "placeholder",
+            "jwt_secret",
+        }
+        or jwt_low.startswith(("change-me", "changeme", "dev-only", "placeholder"))
+    ):
+        return fail(
+            "JWT_SECRET is missing or too weak. Use 32+ random characters "
+            "(openssl rand -hex 32)."
+        )
+    ok("JWT_SECRET looks strong enough.")
+
     pg_pass = os.getenv("POSTGRES_PASSWORD", "")
     s3_secret = os.getenv("S3_SECRET_KEY", "")
     if _weak_secret(pg_pass):

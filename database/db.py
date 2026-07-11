@@ -433,7 +433,11 @@ class DepartmentRow(Base):
         Integer, ForeignKey("organizations.id"), nullable=True, index=True
     )
     name = Column(String(200), nullable=False)
-    manager_id = Column(Integer, ForeignKey("employees.id"), nullable=True)
+    manager_id = Column(
+        Integer,
+        ForeignKey("employees.id", use_alter=True, name="fk_departments_manager_id"),
+        nullable=True,
+    )
     created_at = Column(DateTime, default=datetime.now)
 
 
@@ -809,6 +813,138 @@ class JobRow(Base):
     completed_at = Column(DateTime, nullable=True)
 
 
+# ── SaaS platform control plane (separate from tenant users) ─────────────────
+
+PLATFORM_ROLES = ("platform_owner", "platform_support", "platform_billing")
+TENANT_SAAS_STATUSES = ("trial", "active", "suspended", "expired", "cancelled")
+
+
+class PlatformUserRow(Base):
+    __tablename__ = "platform_users"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    email = Column(String(200), nullable=False, unique=True)
+    full_name = Column(String(200), nullable=False)
+    password_hash = Column(String(500), nullable=False)
+    platform_role = Column(String(50), nullable=False, default="platform_support")
+    is_active = Column(Boolean, default=True)
+    mfa_secret = Column(String(64), default="")
+    mfa_enabled = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.now)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+class PlatformSessionRow(Base):
+    __tablename__ = "platform_sessions"
+    __table_args__ = (Index("ix_platform_sessions_user", "platform_user_id", "created_at"),)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    platform_user_id = Column(Integer, ForeignKey("platform_users.id"), nullable=False, index=True)
+    access_jti = Column(String(64), nullable=False, default="")
+    refresh_jti = Column(String(64), nullable=False, default="")
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+    ip_address = Column(String(64), default="")
+    user_agent = Column(String(300), default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class PlatformAuditLogRow(Base):
+    __tablename__ = "platform_audit_logs"
+    __table_args__ = (
+        Index("ix_platform_audit_created", "created_at"),
+        Index("ix_platform_audit_action", "action"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    platform_user_id = Column(Integer, ForeignKey("platform_users.id"), nullable=True)
+    action = Column(String(80), nullable=False)
+    resource_type = Column(String(80), default="")
+    resource_id = Column(String(120), default="")
+    details = Column(Text, default="")
+    ip_address = Column(String(64), default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class PlanRow(Base):
+    __tablename__ = "plans"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(50), nullable=False, unique=True)
+    name = Column(String(120), nullable=False)
+    max_users = Column(Integer, nullable=False, default=5)
+    max_storage_mb = Column(Integer, nullable=False, default=5120)
+    max_branches = Column(Integer, nullable=False, default=1)
+    max_reports = Column(Integer, nullable=False, default=10)
+    price_monthly = Column(Float, nullable=False, default=0.0)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class SubscriptionRow(Base):
+    __tablename__ = "subscriptions"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, unique=True, index=True)
+    plan_id = Column(Integer, ForeignKey("plans.id"), nullable=False)
+    status = Column(String(30), nullable=False, default="trial")
+    started_at = Column(DateTime, default=datetime.now)
+    renewal_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class TenantStatusRow(Base):
+    __tablename__ = "tenant_status"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, unique=True, index=True)
+    status = Column(String(30), nullable=False, default="trial")
+    updated_at = Column(DateTime, default=datetime.now)
+    updated_by_platform_user_id = Column(Integer, ForeignKey("platform_users.id"), nullable=True)
+
+
+class TenantUsageRow(Base):
+    __tablename__ = "tenant_usage"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, unique=True, index=True)
+    user_count = Column(Integer, nullable=False, default=0)
+    storage_bytes = Column(Integer, nullable=False, default=0)
+    last_activity_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.now)
+
+
+class TenantBillingProfileRow(Base):
+    __tablename__ = "tenant_billing_profiles"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, unique=True, index=True)
+    billing_email = Column(String(200), default="")
+    billing_name = Column(String(200), default="")
+    payment_method = Column(String(50), default="manual")
+    notes = Column(Text, default="")
+    updated_at = Column(DateTime, default=datetime.now)
+
+
+class PaymentRow(Base):
+    __tablename__ = "payments"
+    __table_args__ = (Index("ix_payments_org_created", "organization_id", "created_at"),)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    subscription_id = Column(Integer, ForeignKey("subscriptions.id"), nullable=False, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    amount = Column(Float, nullable=False, default=0.0)
+    currency = Column(String(10), nullable=False, default="USD")
+    status = Column(String(30), nullable=False, default="pending")
+    paid_at = Column(DateTime, nullable=True)
+    approved_by_platform_user_id = Column(Integer, ForeignKey("platform_users.id"), nullable=True)
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class PlatformImpersonationSessionRow(Base):
+    __tablename__ = "platform_impersonation_sessions"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    platform_user_id = Column(Integer, ForeignKey("platform_users.id"), nullable=False, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    started_at = Column(DateTime, default=datetime.now)
+    ended_at = Column(DateTime, nullable=True)
+    read_only = Column(Boolean, default=True)
+    ip_address = Column(String(64), default="")
+
+
 class AuditLogRow(Base):
     """Security audit trail — who did what, when."""
     __tablename__ = "audit_logs"
@@ -877,7 +1013,7 @@ def _install_rls_session_hook() -> None:
         oid = get_tenant_org_id()
         if oid is not None:
             connection.execute(
-                text("SET LOCAL app.current_org_id = :oid"),
+                text("SELECT set_config('app.current_org_id', :oid, true)"),
                 {"oid": str(int(oid))},
             )
 
@@ -904,6 +1040,7 @@ def init_db():
         ensure_mfa_columns,
         ensure_audit_log_immutability,
         ensure_postgres_rls,
+        ensure_platform_saas_tables,
     )
 
     # Legacy schema upgrades are SQLite-specific. Skip them on PostgreSQL.
@@ -924,6 +1061,7 @@ def init_db():
     ensure_mfa_columns()
     ensure_audit_log_immutability()
     ensure_postgres_rls()
+    ensure_platform_saas_tables()
 
 
 def get_session():

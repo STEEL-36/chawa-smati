@@ -468,11 +468,19 @@ class AuthService:
             self._user = _u_from_row(row, row.role or "sales")
             clear_tenant_org_id()
             return
-        m0 = members[0]
+        m0 = None
+        org = None
+        for m in members:
+            candidate = db.get(OrganizationRow, m.organization_id)
+            if candidate and candidate.is_active:
+                m0 = m
+                org = candidate
+                break
+        if not m0 or not org:
+            raise ValueError("Your workspace is suspended or inactive. Contact your administrator.")
         self._organization_id = m0.organization_id
-        org = db.get(OrganizationRow, m0.organization_id)
         self._user = _u_from_row(row, m0.role)
-        self._profile = _profile_from_org(org, row.id) if org else None
+        self._profile = _profile_from_org(org, row.id)
         self._sync_tenant_context()
 
     def login(self, email, password, *, mfa_code: str = "") -> User:
@@ -573,6 +581,8 @@ class AuthService:
             if not m:
                 raise ValueError("You are not a member of that workspace.")
             org = db.get(OrganizationRow, organization_id)
+            if not org or not org.is_active:
+                raise ValueError("Workspace not found or inactive.")
             self._organization_id = organization_id
             self._user = _u_from_row(db.get(UserRow, self._user.id), m.role)
             self._profile = _profile_from_org(org, self._user.id) if org else None
@@ -744,7 +754,13 @@ class AuthService:
         )
 
 
-@guarded_service("users")
+@guarded_service(
+    "users",
+    unguarded_methods=frozenset({
+        "get_all_users",
+        "get_by_id",
+    }),
+)
 class UserManagementService:
     """Invite and manage members within the current workspace."""
 
@@ -920,7 +936,11 @@ class UserManagementService:
             db.commit()
 
 
-@guarded_service("manager")
+@guarded_service(
+    "manager",
+    "accounts",
+    unguarded_methods=frozenset({"check_limit"}),
+)
 class ExpenseLimitService:
     def __init__(self, auth: AuthService):
         self._auth = auth
@@ -1093,7 +1113,24 @@ class ExpenseLimitService:
 
 # ── Inventory ─────────────────────────────────────────────────────────────────
 
-@guarded_service("inventory")
+@guarded_service(
+    "inventory",
+    unguarded_methods=frozenset({
+        "get_all",
+        "get_page",
+        "count_all",
+        "search_products",
+        "get_by_id",
+        "get_low_stock",
+        "inventory_summary",
+        "update_stock",
+        # Manager approvals queue (HTTP still requires manager module)
+        "list_pending_incoming_inventory_transfers",
+        "list_pending_outgoing_inventory_transfers",
+        "approve_inventory_transfer",
+        "reject_inventory_transfer",
+    }),
+)
 class InventoryService:
     def __init__(self, auth: AuthService):
         self._auth = auth
@@ -1228,6 +1265,21 @@ class InventoryService:
             if new < 0:
                 raise ValueError(f"Insufficient stock. Available: {r.stock}")
             r.stock = new
+            db.commit()
+            db.refresh(r)
+            return _prod(r)
+
+    def set_stock(self, pid, absolute_qty):
+        """Set on-hand quantity to an absolute value (not a delta)."""
+        oid = _org_id(self._auth)
+        qty = float(absolute_qty)
+        if qty < 0:
+            raise ValueError("Stock cannot be negative.")
+        with get_session() as db:
+            r = db.get(ProductRow, pid)
+            if not r or r.organization_id != oid:
+                raise ValueError("Product not found.")
+            r.stock = qty
             db.commit()
             db.refresh(r)
             return _prod(r)
@@ -1602,6 +1654,8 @@ class InventoryService:
                 resource_type="inventory_transfer",
                 resource_id=str(transfer_id),
             )
+
+    def cancel_inventory_transfer_request(self, transfer_id: int) -> None:
         """Source workspace admin: withdraw a pending outgoing request."""
         if not self._is_workspace_admin_for_inventory_transfer():
             raise ValueError("Only workspace admins can cancel transfer requests.")
@@ -1615,24 +1669,65 @@ class InventoryService:
             t.status = "cancelled"
             t.approved_at = datetime.now()
             db.commit()
+            audit_action(
+                self._auth,
+                "inventory.transfer.cancel",
+                resource_type="inventory_transfer",
+                resource_id=str(transfer_id),
+            )
 
 
 # ── Sales ─────────────────────────────────────────────────────────────────────
 
-@guarded_service("sales")
+@guarded_service(
+    "sales",
+    "restaurant",
+    unguarded_methods=frozenset({
+        "_sales_aggregates",
+        "total_revenue",
+        "total_profit",
+        "get_recent",
+        "count_all",
+        # Manager / Users discount queue (HTTP still module-gated)
+        "get_discount_requests",
+        "approve_discount_request",
+        "reject_discount_request",
+    }),
+)
 class SalesService:
     def __init__(self, inv: InventoryService, auth: AuthService, accounts=None):
         self._inv = inv
         self._auth = auth
         self._acc = accounts  # optional AccountsService — posts GL on cash sales
 
-    def _gl_after_sale(self, sale: Sale, created_by=None):
-        if self._acc and sale and sale.id:
-            try:
-                self._acc.post_sale_journal(sale, created_by=created_by)
-            except ValueError:
-                # Duplicate reference or invalid chart — sale still stands
-                pass
+    def _compensate_failed_sale(self, sale_id: int, product_id: int, quantity: int, oid: int):
+        """Restore stock and remove sale after GL failure — prevents orphaned sales."""
+        with get_session() as db:
+            sale_row = db.get(SaleRow, sale_id)
+            if sale_row and sale_row.organization_id == oid:
+                db.delete(sale_row)
+            prod_row = db.get(ProductRow, product_id)
+            if prod_row and prod_row.organization_id == oid:
+                prod_row.stock = int(prod_row.stock or 0) + int(quantity)
+            db.commit()
+
+    def _require_sale_journal(self, sale: Sale, created_by=None):
+        """Fail closed: GL must succeed when AccountsService is wired; else compensate."""
+        if not self._acc or not sale or not sale.id:
+            return
+        oid = _org_id(self._auth)
+        ok = False
+        try:
+            ok = bool(self._acc.post_sale_journal(sale, created_by=created_by))
+        except ValueError:
+            ok = False
+        if not ok:
+            self._compensate_failed_sale(
+                sale.id, sale.product_id, sale.quantity, oid
+            )
+            raise ValueError(
+                "Sale could not be posted to the ledger; stock was restored and the sale was not saved."
+            )
 
     def create_sale(self, product_id, quantity, unit_price=None,
                     created_by=None, user_service=None):
@@ -1662,23 +1757,29 @@ class SalesService:
                     product_id, quantity, unit_price, product.price,
                     discount_pct, created_by)
 
-        self._inv.update_stock(product_id, -quantity)
+        # Single transaction: stock decrement + sale row (rollback together on failure).
         with get_session() as db:
+            prod_row = db.get(ProductRow, product_id)
+            if not prod_row or prod_row.organization_id != oid:
+                raise ValueError("Product not found.")
+            if prod_row.stock < quantity:
+                raise ValueError(f"Insufficient stock. Available: {prod_row.stock}")
+            prod_row.stock = prod_row.stock - quantity
             row = SaleRow(
                 organization_id=oid,
-                product_id=product.id,
-                product_name=product.name,
+                product_id=prod_row.id,
+                product_name=prod_row.name,
                 quantity=quantity,
                 unit_price=unit_price,
-                unit_cost=product.cost_price,
+                unit_cost=prod_row.cost_price,
                 created_by=created_by,
             )
             db.add(row)
             db.commit()
             db.refresh(row)
             sale = _sale(row)
-            self._gl_after_sale(sale, created_by=created_by)
-            return sale
+        self._require_sale_journal(sale, created_by=created_by)
+        return sale
 
     def get_all(self):
         oid = _org_id(self._auth)
@@ -1821,14 +1922,23 @@ class SalesService:
             db.commit()
             db.refresh(sale_row)
             sale = _sale(sale_row)
-            self._gl_after_sale(sale, created_by=approved_by)
-            audit_action(
-                self._auth,
-                "sales.discount.approve",
-                resource_type="discount_request",
-                resource_id=str(request_id),
-            )
-            return sale
+        try:
+            self._require_sale_journal(sale, created_by=approved_by)
+        except ValueError:
+            with get_session() as db:
+                req = db.get(DiscountRequestRow, request_id)
+                if req and req.organization_id == oid:
+                    req.status = "pending"
+                    req.approved_by = None
+                    db.commit()
+            raise
+        audit_action(
+            self._auth,
+            "sales.discount.approve",
+            resource_type="discount_request",
+            resource_id=str(request_id),
+        )
+        return sale
 
     def reject_discount_request(self, request_id, approved_by, notes=""):
         require_workspace_roles(self._auth, "admin", "manager")
@@ -2067,8 +2177,11 @@ class FinanceService:
         except Exception:
             buffer_pct = 0.0
         required_profit_with_buffer = round(required_profit * (1.0 + (buffer_pct / 100.0)), 2)
-        revenue = float(self._s.total_revenue() or 0.0)
-        gross = float(self._s.total_profit() or 0.0)
+        # Use unguarded aggregates so Accounts (accountant role) can read P&L
+        # without requiring the sales module — same data as total_revenue/profit.
+        sales_agg = self._s._sales_aggregates()
+        revenue = float(sales_agg.get("revenue", 0) or 0.0)
+        gross = float(sales_agg.get("profit", 0) or 0.0)
         gross_margin_ratio = (gross / revenue) if revenue > 0 else 0.0
         revenue_needed = None
         if gross_margin_ratio > 0:
@@ -2142,10 +2255,60 @@ class FinanceService:
 
 # ── Invoice ───────────────────────────────────────────────────────────────────
 
-@guarded_service("invoices")
+@guarded_service(
+    "invoices",
+    unguarded_methods=frozenset({
+        # Restaurant POS / settlement (HTTP still restaurant-gated)
+        "get_by_id",
+        "create_invoice",
+        "add_line",
+        "confirm",
+        "mark_paid",
+    }),
+)
 class InvoiceService:
-    def __init__(self, auth: AuthService):
+    def __init__(self, auth: AuthService, accounts=None):
         self._auth = auth
+        self._acc = accounts  # optional AccountsService — posts AR/GL on confirm/paid
+
+    def _revert_invoice_status(self, iid: int, oid: int, status: str):
+        with get_session() as db:
+            r = db.get(InvoiceRow, iid)
+            if r and r.organization_id == oid:
+                r.status = status
+                db.commit()
+
+    def _require_invoice_confirm_journal(self, inv, created_by=None):
+        """Fail closed: confirm status rolls back if AR journal cannot be posted."""
+        if not self._acc or not inv or not inv.id:
+            return
+        oid = _org_id(self._auth)
+        ok = False
+        try:
+            ok = bool(self._acc.post_invoice_confirm_journal(inv, created_by=created_by))
+        except ValueError:
+            ok = False
+        if not ok:
+            self._revert_invoice_status(inv.id, oid, "Draft")
+            raise ValueError(
+                "Invoice AR journal could not be posted; invoice remains Draft."
+            )
+
+    def _require_invoice_paid_journal(self, inv, created_by=None):
+        """Fail closed: Paid status rolls back if cash journal cannot be posted."""
+        if not self._acc or not inv or not inv.id:
+            return
+        oid = _org_id(self._auth)
+        ok = False
+        try:
+            ok = bool(self._acc.post_invoice_paid_journal(inv, created_by=created_by))
+        except ValueError:
+            ok = False
+        if not ok:
+            self._revert_invoice_status(inv.id, oid, "Confirmed")
+            raise ValueError(
+                "Invoice cash journal could not be posted; invoice remains Confirmed."
+            )
 
     def _next_num(self, db, org_id: int):
         n = db.query(InvoiceRow).filter_by(organization_id=org_id).count() + 1
@@ -2236,7 +2399,8 @@ class InvoiceService:
             db.commit()
             return self.get_by_id(invoice_id)
 
-    def confirm(self, iid):
+    def confirm(self, iid, *, post_journals: bool = True):
+        """Confirm draft invoice. Set post_journals=False when sales already booked the same revenue (restaurant settlement)."""
         oid = _org_id(self._auth)
         with get_session() as db:
             r = db.get(InvoiceRow, iid)
@@ -2255,9 +2419,14 @@ class InvoiceService:
                 resource_type="invoice",
                 resource_id=str(iid),
             )
-            return self.get_by_id(iid)
+        inv = self.get_by_id(iid)
+        if post_journals:
+            uid = getattr(getattr(self._auth, "current_user", None), "id", None)
+            self._require_invoice_confirm_journal(inv, created_by=uid)
+        return inv
 
-    def mark_paid(self, iid):
+    def mark_paid(self, iid, *, post_journals: bool = True):
+        """Mark confirmed invoice paid. Set post_journals=False when cash was already booked via POS sale journals."""
         oid = _org_id(self._auth)
         with get_session() as db:
             r = db.get(InvoiceRow, iid)
@@ -2267,7 +2436,11 @@ class InvoiceService:
                 raise ValueError("Only Confirmed invoices can be paid.")
             r.status = "Paid"
             db.commit()
-            return self.get_by_id(iid)
+        inv = self.get_by_id(iid)
+        if post_journals:
+            uid = getattr(getattr(self._auth, "current_user", None), "id", None)
+            self._require_invoice_paid_journal(inv, created_by=uid)
+        return inv
 
     def cancel(self, iid):
         oid = _org_id(self._auth)
@@ -2492,7 +2665,16 @@ class InvoiceService:
             return path
         return None
 
-@guarded_service("accounts")
+@guarded_service(
+    "accounts",
+    unguarded_methods=frozenset({
+        # Called from Sales / Invoice posting (roles without accounts module)
+        "post_sale_journal",
+        "post_invoice_confirm_journal",
+        "post_invoice_paid_journal",
+        "set_finance_service",
+    }),
+)
 class AccountsService:
     DOC_EXTENSIONS = {"pdf", "xls", "xlsx", "doc", "docx", "png", "jpg", "jpeg"}
     DOC_STORAGE_DIR = "account_documents"
@@ -2660,6 +2842,103 @@ class AccountsService:
             self.create_journal_entry(
                 ref, jd, desc, lines_data, created_by=created_by
             )
+        except ValueError:
+            return False
+        return True
+
+    def _account_ids_by_code(self, codes: tuple[str, ...]) -> dict[str, int] | None:
+        oid = _org_id(self._auth)
+        code_map: dict[str, int] = {}
+        with get_session() as db:
+            for code in codes:
+                row = (
+                    db.query(AccountRow)
+                    .filter_by(organization_id=oid, code=code, is_active=True)
+                    .first()
+                )
+                if not row:
+                    return None
+                code_map[code] = row.id
+        return code_map
+
+    def post_invoice_confirm_journal(self, inv, created_by=None) -> bool:
+        """On confirm: Dr AR 1100, Cr Sales 4000, Cr Tax Payable 2100 (VAT)."""
+        if not inv or not getattr(inv, "id", None):
+            return False
+        code_map = self._account_ids_by_code(("1100", "4000", "2100"))
+        if not code_map:
+            return False
+        total = round(float(getattr(inv, "total", 0) or 0), 2)
+        vat = round(float(getattr(inv, "vat_amount", 0) or 0), 2)
+        revenue = round(total - vat, 2)
+        if total <= 0:
+            return False
+        due = getattr(inv, "issue_date", None) or getattr(inv, "created_at", None)
+        if isinstance(due, datetime):
+            jd = due.date()
+        elif isinstance(due, date):
+            jd = due
+        else:
+            jd = date.today()
+        ref = f"INV-AR-{inv.id}"
+        desc = f"Invoice confirmed {getattr(inv, 'invoice_number', inv.id)}"
+        lines_data = [
+            {
+                "account_id": code_map["1100"],
+                "label": "Accounts receivable",
+                "debit": total,
+                "credit": 0.0,
+            },
+            {
+                "account_id": code_map["4000"],
+                "label": "Sales revenue",
+                "debit": 0.0,
+                "credit": revenue if vat > 0 else total,
+            },
+        ]
+        if vat > 0:
+            lines_data.append(
+                {
+                    "account_id": code_map["2100"],
+                    "label": "VAT payable",
+                    "debit": 0.0,
+                    "credit": vat,
+                }
+            )
+        try:
+            self.create_journal_entry(ref, jd, desc, lines_data, created_by=created_by)
+        except ValueError:
+            return False
+        return True
+
+    def post_invoice_paid_journal(self, inv, created_by=None) -> bool:
+        """On paid: Dr Cash 1000, Cr Accounts Receivable 1100."""
+        if not inv or not getattr(inv, "id", None):
+            return False
+        code_map = self._account_ids_by_code(("1000", "1100"))
+        if not code_map:
+            return False
+        total = round(float(getattr(inv, "total", 0) or 0), 2)
+        if total <= 0:
+            return False
+        ref = f"INV-CASH-{inv.id}"
+        desc = f"Invoice paid {getattr(inv, 'invoice_number', inv.id)}"
+        lines_data = [
+            {
+                "account_id": code_map["1000"],
+                "label": "Cash received",
+                "debit": total,
+                "credit": 0.0,
+            },
+            {
+                "account_id": code_map["1100"],
+                "label": "Clear AR",
+                "debit": 0.0,
+                "credit": total,
+            },
+        ]
+        try:
+            self.create_journal_entry(ref, date.today(), desc, lines_data, created_by=created_by)
         except ValueError:
             return False
         return True
@@ -3065,8 +3344,10 @@ class AccountsService:
                 # Fail closed to GL-based computation if finance summary errors.
                 pass
         accounts = self.get_accounts()
+        # get_account_balance is debit − credit. Revenue is credit-normal → negate;
+        # expense is debit-normal → use as-is.
         revenue = sum(
-            self.get_account_balance(a.id)
+            -self.get_account_balance(a.id)
             for a in accounts
             if a.type == "revenue"
         )
@@ -3108,7 +3389,23 @@ class AccountsService:
 
 # ── HR ────────────────────────────────────────────────────────────────────────
 
-@guarded_service("hr")
+@guarded_service(
+    "hr",
+    unguarded_methods=frozenset({
+        # Claims / leave used from Claims, Accounts, Manager (Flet cross-module)
+        "get_employee_by_user",
+        "add_employee",
+        "get_employees",
+        "get_departments",
+        "get_claims",
+        "submit_claim",
+        "approve_claim",
+        "reject_claim",
+        "get_leave_requests",
+        "approve_leave",
+        "reject_leave",
+    }),
+)
 class HRService:
     def __init__(self, auth: AuthService):
         self._auth = auth
@@ -3715,7 +4012,7 @@ def _pipeline_finalize_session(session_id: int, *, token: str | None = None) -> 
     return ready
 
 
-@guarded_service("settings")
+@guarded_service("settings", unguarded_methods=frozenset({"stored_path_for_org"}))
 class CompanyLogoService:
     def __init__(self, auth: AuthService):
         self._auth = auth
@@ -3781,6 +4078,39 @@ class CompanyLogoService:
             category="logo",
         )
         fname = ready.get("file_name") or (original_name or "logo.png")
+        stored = ready["stored_uri"]
+        with get_session() as db:
+            existing = (
+                db.query(CompanyLogoRow).filter_by(organization_id=oid).first()
+            )
+            if existing:
+                existing.file_name = fname
+                existing.stored_path = stored
+                existing.user_id = uid
+                db.commit()
+                db.refresh(existing)
+                row = existing
+            else:
+                row = CompanyLogoRow(
+                    organization_id=oid,
+                    user_id=uid,
+                    file_name=fname,
+                    stored_path=stored,
+                )
+                db.add(row)
+                db.commit()
+                db.refresh(row)
+        return CompanyLogo(
+            row.organization_id, row.file_name, row.stored_path, row.id, row.created_at
+        )
+
+    def save_logo_from_session(self, session_id: int, *, token: str) -> CompanyLogo:
+        oid = _org_id(self._auth)
+        uid = getattr(getattr(self._auth, "current_user", None), "id", None)
+        if not uid:
+            raise ValueError("You must be logged in to upload a logo.")
+        ready = _pipeline_finalize_session(session_id, token=token)
+        fname = ready.get("file_name") or "logo.png"
         stored = ready["stored_uri"]
         with get_session() as db:
             existing = (
@@ -4031,9 +4361,13 @@ class StaffDocumentService:
 
 # ── Letter Template Service ───────────────────────────────────────────────────
 
-@guarded_service("hr")
+@guarded_service(
+    "documents",
+    "hr",
+    unguarded_methods=frozenset({"get_all", "download"}),
+)
 class LetterTemplateService:
-    """HR uploads templates; all staff can download them."""
+    """HR uploads templates; anyone with Documents can list/download (Flet parity)."""
 
     def __init__(self, auth: AuthService):
         self._auth = auth
@@ -4189,7 +4523,7 @@ class LetterTemplateService:
 
 # ── Claim Routing Service ─────────────────────────────────────────────────────
 
-@guarded_service("claims")
+@guarded_service("settings", "claims")
 class ClaimRoutingService:
     """Admin configures which role receives claims from each role."""
 

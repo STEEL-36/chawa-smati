@@ -25,7 +25,7 @@
 | PostgreSQL hosting | ⚠️ | Included in Docker stack; configure password in `.env` |
 | Secrets management | ⚠️ | Use `.env` on server (see `.env.example`) |
 | Debug instrumentation | ✅ | Removed from `main.py` / `settings_view.py` |
-| Automated tests | ❌ | No pytest suite yet |
+| Automated tests | ✅ | `tests/test_api_e2e.py` (API integration) |
 | CI/CD pipeline | ❌ | Not configured |
 | Rate limiting / WAF | ⚠️ | Nginx template includes limits — deploy on server |
 | Scaling guide (5k orgs) | ✅ | [`docs/SCALING.md`](SCALING.md) |
@@ -37,12 +37,14 @@
 ## Production architecture
 
 ```
-Internet → Nginx (443, TLS) → BizTrack (127.0.0.1:8080, python main.py)
+Internet → Nginx (443, TLS) → React frontend (127.0.0.1:80)
+                                      ↓ /api/
+                              FastAPI backend (127.0.0.1:8000)
                                       ↓
                               PostgreSQL (private network)
 ```
 
-BizTrack runs as a **dynamic Flet web app** (Python + WebSocket). Nginx terminates TLS and proxies HTTP + WebSocket upgrades.
+The React app is served as static files; `/api/` is proxied to FastAPI. Nginx terminates TLS on the public host.
 
 ---
 
@@ -75,9 +77,11 @@ Copy `.env.example` → `.env` on the server:
 |----------|----------|---------|
 | `BIZTRACK_ENV` | Yes | Must be `production` |
 | `DATABASE_URL` | Yes | PostgreSQL connection string |
-| `ZENITH_QR_BASE_URL` | Yes* | HTTPS public URL for QR ordering |
+| `JWT_SECRET` | Yes | API authentication |
+| `PUBLIC_APP_URL` | Yes* | HTTPS public URL for links and QR ordering |
+| `ZENITH_QR_BASE_URL` | Yes* | Same as public app URL if using Docker frontend |
 | `BIZTRACK_ALLOW_PUBLIC_REGISTER` | Recommended | Set `false` to disable open signups |
-| `PORT` | Optional | Default 8080 |
+| `API_PORT` | Optional | Default 8000 (backend); UI on port 80 via Docker |
 
 ### 4. Preflight
 
@@ -112,7 +116,7 @@ chmod +x scripts/backup_postgres.sh scripts/restore_postgres.sh
 python scripts/health_check.py https://app.yourcompany.com/
 
 # Cron / uptime monitor every 5 min
-python scripts/health_check.py http://127.0.0.1:8080/
+python scripts/health_check.py http://127.0.0.1:8000/api/health
 ```
 
 ### 8. Smoke test after deploy
@@ -133,15 +137,15 @@ python scripts/health_check.py http://127.0.0.1:8080/
 ```powershell
 cd zenith_v5
 python scripts\validate_system.py
-python scripts\health_check.py http://127.0.0.1:8080/
+python scripts\health_check.py http://127.0.0.1:8000/api/health
 ```
 
 ---
 
 ## Known gaps before enterprise scale
 
-1. **No automated test suite** — add integration tests for auth, sales, inventory
-2. **No horizontal scaling** — single-process Flet server; scale vertically first
+1. **Limited automated tests** — expand beyond `tests/test_api_e2e.py`
+2. **Single backend instance** — scale vertically first; add load balancer + multiple API replicas for high traffic
 3. **Session storage** — in-memory; multi-instance deploy needs sticky sessions or shared session store
 4. **Offline mode** — not implemented (KiliMax-style offline requires sync architecture)
 5. **Email / SMS** — not wired for password reset notifications

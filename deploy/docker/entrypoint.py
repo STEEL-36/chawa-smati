@@ -44,22 +44,51 @@ def _maybe_import_sqlite() -> None:
         raise
 
 
+def _assert_production_secrets() -> None:
+    env = (os.getenv("BIZTRACK_ENV") or os.getenv("APP_ENV") or "").strip().lower()
+    if env not in {"prod", "production"}:
+        return
+    jwt = (os.getenv("JWT_SECRET") or os.getenv("SECRET_KEY") or "").strip()
+    weak_exact = {
+        "change-me",
+        "change-me-in-production",
+        "changeme",
+        "secret",
+        "password",
+        "biztrack",
+        "dev-only",
+        "placeholder",
+        "jwt_secret",
+    }
+    low = jwt.lower()
+    if len(jwt) < 32 or low in weak_exact or low.startswith(("change-me", "changeme", "dev-only", "placeholder")):
+        raise SystemExit(
+            "[entrypoint] Refusing to start: JWT_SECRET is missing or too weak for production."
+        )
+
+
 def main() -> None:
     db_url = os.environ.get("DATABASE_URL") or os.environ.get("BIZTRACK_DATABASE_URL")
     if not db_url:
         raise SystemExit("[entrypoint] DATABASE_URL is required.")
 
+    _assert_production_secrets()
     _wait_for_database(db_url)
 
-    from database.db import init_db
+    if db_url.startswith("postgresql"):
+        import subprocess
 
-    init_db()
+        subprocess.run([sys.executable, "scripts/run_migrations.py"], check=True)
+    else:
+        from database.db import init_db
+
+        init_db()
     print("[entrypoint] Schema initialized.")
 
     _maybe_import_sqlite()
 
-    print("[entrypoint] Starting BizTrack ...")
-    os.execvp(sys.executable, [sys.executable, "-u", "main.py"])
+    print("[entrypoint] Starting Chawa Smati API ...")
+    os.execvp(sys.executable, [sys.executable, "-m", "backend.run"])
 
 
 if __name__ == "__main__":

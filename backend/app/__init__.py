@@ -1,0 +1,1 @@
+"""Chawa Smati backend package."""

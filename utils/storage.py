@@ -31,7 +31,8 @@ _local_upload_tokens: dict[str, dict[str, Any]] = {}
 
 
 def _s3_enabled() -> bool:
-    return bool((os.getenv("S3_ENDPOINT") or os.getenv("S3_BUCKET") or "").strip())
+    # Require an explicit endpoint — bucket alone must not force S3 (breaks local Docker).
+    return bool((os.getenv("S3_ENDPOINT") or "").strip())
 
 
 def cdn_base_url() -> str:
@@ -280,22 +281,31 @@ class S3Storage(StorageBackend):
         )
         return PresignedUpload(
             method="PUT",
-            url=url,
+            url=self._publicize_url(url),
             headers=headers,
             storage_key=key,
             stored_uri=self._uri(key),
         )
+
+    def _publicize_url(self, url: str) -> str:
+        """Rewrite internal Docker S3 endpoint to a browser-reachable host."""
+        public = (os.getenv("S3_PUBLIC_ENDPOINT") or "").strip().rstrip("/")
+        internal = (os.getenv("S3_ENDPOINT") or "").strip().rstrip("/")
+        if public and internal and url.startswith(internal):
+            return public + url[len(internal):]
+        return url
 
     def presigned_get(self, key: str, *, expires: int = _PRESIGN_EXPIRES) -> str:
         key = self._norm(key)
         cdn = cdn_base_url()
         if cdn:
             return f"{cdn}/{quote(key, safe='/')}"
-        return self._client.generate_presigned_url(
+        url = self._client.generate_presigned_url(
             "get_object",
             Params={"Bucket": self._bucket, "Key": key},
             ExpiresIn=expires,
         )
+        return self._publicize_url(url)
 
     def initiate_multipart(
         self, key: str, *, size_bytes: int, content_type: str = ""

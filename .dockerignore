@@ -11,5 +11,11 @@ uploads/
 invoices/
 account_documents/
 node_modules
+frontend/node_modules
+frontend/dist
+legacy/
 .cursor
 agent-transcripts
+**/__pycache__
+**/*.pyc
+.gitignore

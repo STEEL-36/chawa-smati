@@ -112,6 +112,17 @@ def require_module_access(auth, module: str) -> None:
         raise ValueError("You do not have permission for this action.")
 
 
+def require_any_module_access(auth, *modules: str) -> None:
+    """Allow if the user can access any of the listed modules (Flet cross-module wiring)."""
+    user = getattr(auth, "_user", None) if auth else None
+    if not user:
+        raise ValueError("You must be logged in.")
+    if not modules:
+        raise ValueError("You do not have permission for this action.")
+    if not any(user.can_access(m) for m in modules):
+        raise ValueError("You do not have permission for this action.")
+
+
 def require_workspace_roles(auth, *roles: str) -> None:
     user = getattr(auth, "_user", None) if auth else None
     if not user:

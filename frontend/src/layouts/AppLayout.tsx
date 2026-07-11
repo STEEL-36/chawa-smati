@@ -1,0 +1,406 @@
+import { Outlet, useNavigate, useLocation } from "react-router-dom";
+import {
+  Box, Button, Drawer, IconButton, List, ListItemButton, ListItemIcon,
+  ListItemText, Typography, useMediaQuery, useTheme, MenuItem, Select,
+  FormControl, BottomNavigation, BottomNavigationAction, Paper, Avatar,
+  Divider,
+} from "@mui/material";
+import MenuIcon from "@mui/icons-material/Menu";
+import DashboardOutlinedIcon from "@mui/icons-material/DashboardOutlined";
+import AdminPanelSettingsOutlinedIcon from "@mui/icons-material/AdminPanelSettingsOutlined";
+import Inventory2OutlinedIcon from "@mui/icons-material/Inventory2Outlined";
+import PointOfSaleOutlinedIcon from "@mui/icons-material/PointOfSaleOutlined";
+import SupervisedUserCircleOutlinedIcon from "@mui/icons-material/SupervisedUserCircleOutlined";
+import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
+import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
+import RequestPageOutlinedIcon from "@mui/icons-material/RequestPageOutlined";
+import AccountBalanceOutlinedIcon from "@mui/icons-material/AccountBalanceOutlined";
+import PeopleOutlinedIcon from "@mui/icons-material/PeopleOutlined";
+import ManageAccountsOutlinedIcon from "@mui/icons-material/ManageAccountsOutlined";
+import FolderOutlinedIcon from "@mui/icons-material/FolderOutlined";
+import RestaurantMenuOutlinedIcon from "@mui/icons-material/RestaurantMenuOutlined";
+import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
+import LogoutIcon from "@mui/icons-material/Logout";
+import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
+import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
+import AppsIcon from "@mui/icons-material/Apps";
+import { useState, ReactElement } from "react";
+import { switchOrganization } from "@/services/auth";
+import { useAuthStore } from "@/store/authStore";
+import { useThemeMode } from "@/contexts/ThemeContext";
+import { SHELL_SIDEBAR_WIDTH, light, dark } from "@/theme";
+
+/** Mirrors main.py ALL_NAV (+ restaurant insert). */
+const NAV: Array<{
+  path: string;
+  label: string;
+  icon: ReactElement;
+  module: string;
+  mobileKey?: string;
+}> = [
+  { path: "/app/dashboard", label: "Dashboard", icon: <DashboardOutlinedIcon fontSize="small" />, module: "dashboard", mobileKey: "dashboard" },
+  { path: "/app/manager", label: "Manager Ops", icon: <AdminPanelSettingsOutlinedIcon fontSize="small" />, module: "manager" },
+  { path: "/app/inventory", label: "Inventory", icon: <Inventory2OutlinedIcon fontSize="small" />, module: "inventory", mobileKey: "inventory" },
+  // Restaurant Ops is inserted after Inventory when workspace is restaurant (main.py insert(3)).
+  { path: "/app/restaurant", label: "Restaurant Ops", icon: <RestaurantMenuOutlinedIcon fontSize="small" />, module: "restaurant" },
+  { path: "/app/sales", label: "Sales", icon: <PointOfSaleOutlinedIcon fontSize="small" />, module: "sales", mobileKey: "sales" },
+  { path: "/app/crm", label: "CRM", icon: <SupervisedUserCircleOutlinedIcon fontSize="small" />, module: "crm" },
+  { path: "/app/expenses", label: "Expenses", icon: <ReceiptLongOutlinedIcon fontSize="small" />, module: "expenses" },
+  { path: "/app/invoices", label: "Invoices", icon: <DescriptionOutlinedIcon fontSize="small" />, module: "invoices" },
+  { path: "/app/claims", label: "My Claims", icon: <RequestPageOutlinedIcon fontSize="small" />, module: "claims" },
+  { path: "/app/accounts", label: "Accounts", icon: <AccountBalanceOutlinedIcon fontSize="small" />, module: "accounts" },
+  { path: "/app/hr", label: "Human Resources", icon: <PeopleOutlinedIcon fontSize="small" />, module: "hr" },
+  { path: "/app/users", label: "Staff Accounts", icon: <ManageAccountsOutlinedIcon fontSize="small" />, module: "users" },
+  { path: "/app/documents", label: "Documents", icon: <FolderOutlinedIcon fontSize="small" />, module: "documents" },
+  { path: "/app/settings", label: "Admin Portal", icon: <SettingsOutlinedIcon fontSize="small" />, module: "settings" },
+];
+
+const MOBILE_TABS = [
+  { key: "dashboard", label: "Home", path: "/app/dashboard" },
+  { key: "sales", label: "Sales", path: "/app/sales" },
+  { key: "inventory", label: "Inventory", path: "/app/inventory" },
+  { key: "more", label: "More", path: "" },
+];
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "B";
+  return parts.slice(0, 2).map((w) => w[0]?.toUpperCase() || "").join("") || "B";
+}
+
+export default function AppLayout() {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("md"));
+  const isTablet = useMediaQuery(theme.breakpoints.between("md", "lg"));
+  const [open, setOpen] = useState(false);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { user, logout, organizations, organizationId, loadMe, canAccess, profile, role, branding } = useAuthStore();
+  const { mode, toggle } = useThemeMode();
+  const tokens = mode === "dark" ? dark : light;
+
+  const isRestaurant = (() => {
+    const bt = String(profile?.business_type ?? "").trim().toLowerCase();
+    return ["restaurant / food", "restaurant", "food", "food service"].includes(bt)
+      || bt.includes("restaurant") || bt.includes("food");
+  })();
+
+  // Flet main.py: brand_name from org branding, else profile business_name
+  const brandName = (
+    String(branding?.brand_name || "").trim()
+    || String(profile?.business_name || "").trim()
+    || "Workspace"
+  );
+  const orgLogoUrl = String(branding?.logo_url || "").trim();
+  const brandAccent = String(branding?.accent_color || "").trim() || theme.palette.primary.main;
+  const userName = String((user as { full_name?: string })?.full_name || "User");
+  const roleLabel = role
+    ? role.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+    : "User";
+
+  const visibleNav = NAV.filter((item) => {
+    if (!canAccess(item.module)) return false;
+    if (item.module === "restaurant" && !isRestaurant) return false;
+    return true;
+  });
+  const mobileTabs = MOBILE_TABS.filter(
+    (t) => t.key === "more" || visibleNav.some((n) => n.mobileKey === t.key),
+  );
+
+  const mobileIndex = (() => {
+    const match = mobileTabs.findIndex((t) => t.key !== "more" && location.pathname.startsWith(t.path));
+    return match >= 0 ? match : mobileTabs.findIndex((t) => t.key === "more");
+  })();
+
+  const brandHeader = (
+    <Box sx={{ px: 1.75, py: 2, display: "flex", alignItems: "center", gap: 1.5 }}>
+      <Avatar
+        src={orgLogoUrl || undefined}
+        alt={brandName}
+        imgProps={{ style: { objectFit: "contain" } }}
+        sx={{
+          width: 40,
+          height: 40,
+          bgcolor: orgLogoUrl ? tokens.surface : brandAccent,
+          color: "#fff",
+          fontSize: 13,
+          fontWeight: 700,
+          borderRadius: "12px",
+          border: orgLogoUrl ? `1px solid ${tokens.border}` : "none",
+        }}
+        variant="rounded"
+      >
+        {initials(brandName)}
+      </Avatar>
+      <Box sx={{ minWidth: 0, flex: 1 }}>
+        <Typography
+          sx={{ fontSize: 13, fontWeight: 600, color: tokens.text, lineHeight: 1.3 }}
+          noWrap
+          title={brandName}
+        >
+          {brandName}
+        </Typography>
+        <Typography sx={{ fontSize: 10, color: tokens.muted }}>Workspace</Typography>
+      </Box>
+    </Box>
+  );
+
+  const drawer = (
+    <Box sx={{ display: "flex", flexDirection: "column", height: "100%" }}>
+      {brandHeader}
+      <Divider sx={{ borderColor: tokens.border }} />
+      <Typography
+        sx={{
+          px: 2.5,
+          pt: 1.5,
+          pb: 0.5,
+          fontSize: 10,
+          fontWeight: 700,
+          letterSpacing: 0.6,
+          color: tokens.muted,
+          textTransform: "uppercase",
+        }}
+      >
+        {roleLabel}
+      </Typography>
+      <List dense sx={{ flex: 1, overflow: "auto", py: 0.5 }}>
+        {visibleNav.map((item) => {
+          const selected = location.pathname.startsWith(item.path);
+          return (
+            <ListItemButton
+              key={item.path}
+              selected={selected}
+              onClick={() => {
+                navigate(item.path);
+                if (isMobile) setOpen(false);
+              }}
+              sx={{ py: 1, px: 1.5 }}
+            >
+              <ListItemIcon sx={{ minWidth: 36, color: selected ? "primary.main" : tokens.muted }}>
+                {item.icon}
+              </ListItemIcon>
+              <ListItemText
+                primary={item.label}
+                primaryTypographyProps={{
+                  fontSize: 13,
+                  fontWeight: selected ? 600 : 400,
+                  color: selected ? "primary.main" : tokens.muted,
+                }}
+              />
+            </ListItemButton>
+          );
+        })}
+      </List>
+      <Divider sx={{ borderColor: tokens.border }} />
+      <Box sx={{ px: 1.5, py: 1 }}>
+        {organizations.length > 0 && (
+          <FormControl size="small" fullWidth sx={{ mb: 1 }}>
+            <Select
+              value={organizationId ?? ""}
+              displayEmpty
+              onChange={async (e) => {
+                await switchOrganization(Number(e.target.value));
+                await loadMe();
+                window.location.reload();
+              }}
+              sx={{ fontSize: 12, bgcolor: tokens.surface }}
+            >
+              {organizations.map((o) => (
+                <MenuItem key={o.id} value={o.id} sx={{ fontSize: 13 }}>
+                  {o.name}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        )}
+        <Button
+          fullWidth
+          size="small"
+          variant="outlined"
+          sx={{ mb: 1, fontSize: 12, textTransform: "none" }}
+          onClick={() => {
+            navigate("/onboarding");
+            if (isMobile) setOpen(false);
+          }}
+        >
+          Create workspace
+        </Button>
+        <ListItemButton onClick={toggle} sx={{ borderRadius: "10px", mb: 0.5 }}>
+          <ListItemIcon sx={{ minWidth: 36, color: tokens.muted }}>
+            {mode === "light" ? <DarkModeOutlinedIcon fontSize="small" /> : <LightModeOutlinedIcon fontSize="small" />}
+          </ListItemIcon>
+          <ListItemText
+            primary={mode === "light" ? "Dark mode" : "Light mode"}
+            primaryTypographyProps={{ fontSize: 13, color: tokens.muted }}
+          />
+        </ListItemButton>
+        <ListItemButton
+          onClick={() => logout().then(() => navigate("/"))}
+          sx={{ borderRadius: "10px" }}
+        >
+          <ListItemIcon sx={{ minWidth: 36 }}>
+            <Avatar sx={{ width: 28, height: 28, bgcolor: "primary.main", fontSize: 12, fontWeight: 700 }}>
+              {userName.charAt(0).toUpperCase()}
+            </Avatar>
+          </ListItemIcon>
+          <ListItemText
+            primary={userName.split(" ")[0]}
+            secondary="Logout"
+            primaryTypographyProps={{ fontSize: 13, fontWeight: 600, color: tokens.text }}
+            secondaryTypographyProps={{ fontSize: 11, color: tokens.muted }}
+          />
+          <LogoutIcon fontSize="small" sx={{ color: tokens.muted }} />
+        </ListItemButton>
+      </Box>
+    </Box>
+  );
+
+  const showPermanentDrawer = !isMobile;
+  const drawerWidth = isTablet ? 72 : SHELL_SIDEBAR_WIDTH;
+
+  return (
+    <Box sx={{ display: "flex", minHeight: "100vh", bgcolor: "background.default" }}>
+      {isMobile && (
+        <Box
+          sx={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            zIndex: (t) => t.zIndex.appBar,
+            bgcolor: tokens.nav,
+            borderBottom: `1px solid ${tokens.border}`,
+            display: "flex",
+            alignItems: "center",
+            px: 1,
+            py: 0.75,
+            gap: 1,
+          }}
+        >
+          <IconButton onClick={() => setOpen(true)} size="small">
+            <MenuIcon />
+          </IconButton>
+          <Typography sx={{ flex: 1, fontSize: 14, fontWeight: 600 }} noWrap>
+            {userName.split(" ")[0]} · {brandName}
+          </Typography>
+          <IconButton size="small" onClick={() => logout().then(() => navigate("/"))}>
+            <LogoutIcon fontSize="small" />
+          </IconButton>
+        </Box>
+      )}
+
+      <Drawer
+        variant={isMobile ? "temporary" : "permanent"}
+        open={isMobile ? open : true}
+        onClose={() => setOpen(false)}
+        sx={{
+          width: showPermanentDrawer ? drawerWidth : 0,
+          flexShrink: 0,
+          [`& .MuiDrawer-paper`]: {
+            width: isMobile ? SHELL_SIDEBAR_WIDTH : drawerWidth,
+            boxSizing: "border-box",
+            bgcolor: tokens.nav,
+            borderRight: `1px solid ${tokens.border}`,
+            overflowX: "hidden",
+          },
+        }}
+      >
+        {isTablet && !isMobile ? (
+          <Box sx={{ py: 1 }}>
+            <Box sx={{ display: "flex", justifyContent: "center", py: 1.5 }}>
+              <Avatar
+                src={orgLogoUrl || undefined}
+                alt={brandName}
+                imgProps={{ style: { objectFit: "contain" } }}
+                sx={{
+                  width: 36,
+                  height: 36,
+                  bgcolor: orgLogoUrl ? tokens.surface : brandAccent,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  borderRadius: "12px",
+                  border: orgLogoUrl ? `1px solid ${tokens.border}` : "none",
+                }}
+                variant="rounded"
+              >
+                {initials(brandName)}
+              </Avatar>
+            </Box>
+            <List dense>
+              {visibleNav.map((item) => {
+                const selected = location.pathname.startsWith(item.path);
+                return (
+                  <ListItemButton
+                    key={item.path}
+                    selected={selected}
+                    onClick={() => navigate(item.path)}
+                    sx={{ justifyContent: "center", px: 1 }}
+                    title={item.label}
+                  >
+                    <ListItemIcon sx={{ minWidth: 0, color: selected ? "primary.main" : tokens.muted }}>
+                      {item.icon}
+                    </ListItemIcon>
+                  </ListItemButton>
+                );
+              })}
+            </List>
+          </Box>
+        ) : (
+          drawer
+        )}
+      </Drawer>
+
+      <Box
+        component="main"
+        sx={{
+          flexGrow: 1,
+          p: { xs: 2, md: 2.5 },
+          mt: isMobile ? 6 : 0,
+          pb: isMobile ? 10 : 3,
+          maxWidth: "100%",
+          bgcolor: "background.default",
+        }}
+      >
+        <Outlet />
+      </Box>
+
+      {isMobile && (
+        <Paper
+          sx={{
+            position: "fixed",
+            bottom: 0,
+            left: 0,
+            right: 0,
+            zIndex: (t) => t.zIndex.appBar,
+            borderTop: `1px solid ${tokens.border}`,
+          }}
+          elevation={0}
+        >
+          <BottomNavigation
+            showLabels
+            value={mobileIndex}
+            onChange={(_, idx) => {
+              const tab = mobileTabs[idx];
+              if (tab.key === "more") setOpen(true);
+              else navigate(tab.path);
+            }}
+            sx={{ bgcolor: tokens.nav }}
+          >
+            {mobileTabs.map((t) => (
+              <BottomNavigationAction
+                key={t.key}
+                label={t.label}
+                icon={
+                  t.key === "dashboard" ? <DashboardOutlinedIcon />
+                    : t.key === "sales" ? <PointOfSaleOutlinedIcon />
+                      : t.key === "inventory" ? <Inventory2OutlinedIcon />
+                        : <AppsIcon />
+                }
+              />
+            ))}
+          </BottomNavigation>
+        </Paper>
+      )}
+    </Box>
+  );
+}

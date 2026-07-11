@@ -778,6 +778,7 @@ def ensure_upload_pipeline_columns():
                     )
                 else:
                     pg_def = col_def.replace('DEFAULT ""', "DEFAULT ''")
+                    pg_def = pg_def.replace('DEFAULT "pending"', "DEFAULT 'pending'")
                     conn.execute(
                         text(
                             f'ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS '
@@ -1108,4 +1109,119 @@ def ensure_postgres_rls():
                     """
                 )
             )
+
+
+def ensure_platform_saas_tables():
+    """Create SaaS control-plane tables and seed defaults (idempotent)."""
+    import json
+    import os
+    from datetime import datetime, timedelta
+
+    from database.db import (
+        OrganizationRow,
+        OrganizationMemberRow,
+        PlanRow,
+        PlatformUserRow,
+        SubscriptionRow,
+        TenantBillingProfileRow,
+        TenantStatusRow,
+        TenantUsageRow,
+        get_session,
+    )
+    from services.services import _pw_hash
+
+    default_plans = [
+        ("starter", "Starter", 5, 5120, 1, 10, 49.0),
+        ("professional", "Professional", 25, 20480, 5, 50, 149.0),
+        ("enterprise", "Enterprise", 9999, 102400, 99, 999, 0.0),
+    ]
+
+    with get_session() as db:
+        for code, name, max_u, max_st, max_br, max_rep, price in default_plans:
+            if not db.query(PlanRow).filter_by(code=code).first():
+                db.add(
+                    PlanRow(
+                        code=code,
+                        name=name,
+                        max_users=max_u,
+                        max_storage_mb=max_st,
+                        max_branches=max_br,
+                        max_reports=max_rep,
+                        price_monthly=price,
+                        is_active=True,
+                    )
+                )
+        db.commit()
+
+        starter = db.query(PlanRow).filter_by(code="starter").first()
+        if not starter:
+            return
+
+        orgs = db.query(OrganizationRow).all()
+        for org in orgs:
+            if not db.query(TenantStatusRow).filter_by(organization_id=org.id).first():
+                status = "active" if org.is_active else "suspended"
+                db.add(
+                    TenantStatusRow(
+                        organization_id=org.id,
+                        status=status,
+                        updated_at=datetime.now(),
+                    )
+                )
+            if not db.query(TenantUsageRow).filter_by(organization_id=org.id).first():
+                user_count = (
+                    db.query(OrganizationMemberRow)
+                    .filter_by(organization_id=org.id, is_active=True)
+                    .count()
+                )
+                storage = 0
+                try:
+                    settings = json.loads(org.settings_json or "{}")
+                    storage = int(settings.get("storage_bytes_used") or 0)
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    storage = 0
+                db.add(
+                    TenantUsageRow(
+                        organization_id=org.id,
+                        user_count=user_count,
+                        storage_bytes=storage,
+                        updated_at=datetime.now(),
+                    )
+                )
+            if not db.query(SubscriptionRow).filter_by(organization_id=org.id).first():
+                db.add(
+                    SubscriptionRow(
+                        organization_id=org.id,
+                        plan_id=starter.id,
+                        status="active" if org.is_active else "suspended",
+                        started_at=org.created_at or datetime.now(),
+                        renewal_at=(datetime.now() + timedelta(days=30)),
+                    )
+                )
+            if not db.query(TenantBillingProfileRow).filter_by(organization_id=org.id).first():
+                db.add(
+                    TenantBillingProfileRow(
+                        organization_id=org.id,
+                        billing_name=org.name,
+                        payment_method="manual",
+                    )
+                )
+        db.commit()
+
+        owner_email = (
+            os.getenv("PLATFORM_OWNER_EMAIL", "platform_owner@chawasmart.local").strip().lower()
+        )
+        owner_password = os.getenv("PLATFORM_OWNER_PASSWORD", "PlatformOwner1!")
+        if not db.query(PlatformUserRow).filter_by(email=owner_email).first():
+            db.add(
+                PlatformUserRow(
+                    email=owner_email,
+                    full_name="Platform Owner",
+                    password_hash=_pw_hash(owner_password),
+                    platform_role="platform_owner",
+                    is_active=True,
+                    mfa_enabled=False,
+                )
+            )
+            db.commit()
 

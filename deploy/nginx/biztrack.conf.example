@@ -1,14 +1,10 @@
-# BizTrack production reverse proxy — TLS terminates here; app listens on 127.0.0.1:8080
+# Chawa Smati production reverse proxy — TLS terminates here; Docker frontend listens on 127.0.0.1:80
+# React UI at / ; FastAPI at /api/ (proxied by the frontend container to backend:8000)
 #
 # After Certbot: sudo certbot --nginx -d your-domain.com
-# Rate limits protect login and general traffic at ~5k orgs / ~15k users.
 
 limit_req_zone $binary_remote_addr zone=biztrack_general:20m rate=30r/s;
 limit_req_zone $binary_remote_addr zone=biztrack_login:10m rate=15r/m;
-
-# Security headers (apply in both HTTP redirect and HTTPS server blocks)
-map $sent_http_content_type $biztrack_nosniff { default "nosniff"; }
-map $scheme $biztrack_hsts { https "max-age=31536000; includeSubDomains"; default ""; }
 
 server {
     listen 80;
@@ -24,48 +20,44 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' ws: wss: blob:; font-src 'self' data:;" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; font-src 'self' data:;" always;
 
     location / {
         limit_req zone=biztrack_general burst=80 nodelay;
 
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://127.0.0.1:80;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-
-        proxy_read_timeout 600;
-        proxy_send_timeout 600;
-        proxy_connect_timeout 60;
-        proxy_request_buffering on;
-        proxy_buffering on;
     }
 
-    location ~ ^/(login|register|auth) {
+    location /api/auth/login {
         limit_req zone=biztrack_login burst=5 nodelay;
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://127.0.0.1:80;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_read_timeout 120;
     }
 }
 
-# HTTPS server block (Certbot usually adds this automatically):
+# HTTPS server block — uncomment and adjust after certbot
 # server {
 #     listen 443 ssl http2;
-#     server_name CHANGE_ME_DOMAIN;
+#     server_name CHANGE_ME_DOMAIN CHANGE_ME_WWW_DOMAIN;
 #     ssl_certificate /etc/letsencrypt/live/CHANGE_ME_DOMAIN/fullchain.pem;
 #     ssl_certificate_key /etc/letsencrypt/live/CHANGE_ME_DOMAIN/privkey.pem;
-#     ssl_protocols TLSv1.2 TLSv1.3;
-#     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-#     ... same location blocks as above ...
+#
+#     client_max_body_size 50m;
+#
+#     location / {
+#         proxy_pass http://127.0.0.1:80;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#     }
 # }

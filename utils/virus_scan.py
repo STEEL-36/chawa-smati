@@ -22,9 +22,20 @@ def virus_scan_enabled() -> bool:
 
 
 def scan_strict_mode() -> bool:
-    if os.getenv("VIRUS_SCAN_STRICT", "").strip().lower() in {"1", "true", "yes", "on"}:
+    """
+    When true, skipped/error scans reject the upload.
+    Explicit VIRUS_SCAN_STRICT wins. Otherwise production only enforces
+    when scanning is actually enabled (ClamAV configured) — local Docker
+    sets BIZTRACK_ENV=production without ClamAV and must still accept logos.
+    """
+    flag = (os.getenv("VIRUS_SCAN_STRICT") or "").strip().lower()
+    if flag in {"1", "true", "yes", "on"}:
         return True
-    return (os.getenv("BIZTRACK_ENV") or "").strip().lower() in {"prod", "production"}
+    if flag in {"0", "false", "no", "off"}:
+        return False
+    if (os.getenv("BIZTRACK_ENV") or "").strip().lower() not in {"prod", "production"}:
+        return False
+    return virus_scan_enabled()
 
 
 def scan_file(path: str) -> tuple[ScanResult, str]:

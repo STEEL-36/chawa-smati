@@ -294,20 +294,20 @@ class UploadService:
           if row.status not in {"uploaded", "processing"}:
               return self._session_dict(row)
           row.status = "processing"
-          storage_key = row.storage_key
+          key = row.storage_key
           file_name = row.file_name
           category = row.category
           db.commit()
 
       storage = get_storage()
-      local_path = storage.local_path(storage_key)
+      local_path = storage.local_path(key)
       from utils.file_magic import validate_file_magic
 
       ext = os.path.splitext(file_name or "")[1].lower().lstrip(".")
       try:
           validate_file_magic(local_path, expected_ext=ext, label="Upload")
       except ValueError as exc:
-          storage.delete(storage_key)
+          storage.delete(key)
           with get_session() as db:
               row = db.get(UploadSessionRow, session_id)
               if row:
@@ -320,8 +320,18 @@ class UploadService:
 
       scan_status, scan_detail = scan_file(local_path)
       if scan_status == "skipped" and scan_strict_mode():
-          storage.delete(storage_key)
-          raise ValueError("Virus scanning is required but not available.")
+          storage.delete(key)
+          err = "Virus scanning is required but not available."
+          with get_session() as db:
+              row = db.get(UploadSessionRow, session_id)
+              if row:
+                  row.status = "failed"
+                  row.scan_status = scan_status
+                  row.scan_detail = scan_detail
+                  row.error_message = err
+                  row.completed_at = datetime.now()
+                  db.commit()
+          raise ValueError(err)
       thumb_key = ""
       thumb_uri = ""
       if scan_status != "infected":
@@ -336,7 +346,7 @@ class UploadService:
                   with open(local_path, "rb") as fh:
                       raw = fh.read()
                   resized, resized_ct = resize_image_bytes(raw)
-                  stored_uri = storage.put_bytes(storage_key, resized, content_type=resized_ct)
+                  stored_uri = storage.put_bytes(key, resized, content_type=resized_ct)
                   with get_session() as db:
                       r2 = db.get(UploadSessionRow, session_id)
                       if r2:
@@ -348,7 +358,7 @@ class UploadService:
               try:
                   thumb_bytes, thumb_ct = generate_thumbnail_file(local_path)
                   thumb_key = storage_key(
-                      os.path.dirname(storage_key),
+                      os.path.dirname(key),
                       f"thumb_{uuid.uuid4().hex}.webp",
                   )
                   thumb_uri = storage.put_bytes(thumb_key, thumb_bytes, content_type=thumb_ct)
@@ -359,7 +369,7 @@ class UploadService:
       error_message = ""
       if scan_status == "infected":
           final_status = "infected"
-          storage.delete(storage_key)
+          storage.delete(key)
           if thumb_uri:
               storage.delete(thumb_key)
       elif scan_status == "error" and scan_strict_mode():

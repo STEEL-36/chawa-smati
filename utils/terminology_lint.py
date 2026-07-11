@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN_PATHS = [ROOT / "ui", ROOT / "main.py"]
+SCAN_PATHS = [ROOT / "ui", ROOT / "main.py", ROOT / "legacy" / "ui", ROOT / "legacy" / "main.py"]
 BANNED_TERMS = ("business", "organization")
 IGNORE_FILES = {
     # Internal IDs/storage names; not user-facing copy.

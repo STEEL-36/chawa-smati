@@ -24,7 +24,7 @@ def fail(name: str, detail: str) -> None:
 
 
 def check_dependencies() -> None:
-    for pkg in ("flet", "sqlalchemy", "bcrypt", "reportlab", "psycopg", "openpyxl"):
+    for pkg in ("fastapi", "sqlalchemy", "bcrypt", "reportlab", "psycopg", "openpyxl"):
         importlib.import_module(pkg)
     ok("dependencies", "core packages importable")
 
@@ -59,65 +59,19 @@ def check_services() -> None:
 
 
 def check_ui() -> None:
-    import flet as ft  # noqa: F401
-    from ui.auth_views import build_login, build_register
-    from ui.landing import build_landing
-    from ui.main_views import build_dashboard, build_expenses, build_inventory, build_sales
-    from ui.mobile_shell import (
-        build_bottom_navigation_bar,
-        compose_business_pulse,
-        mobile_tabs_for_keys,
-    )
-    from ui.responsive import layout_tier
+    from backend.app.main import app
 
-    class _Page:
-        def __init__(self, width: int):
-            self.width = width
-            self.web = True
-
-    landing = build_landing(on_login=lambda: None, page=_Page(390))
-    if len(landing.controls) < 2:
-        raise RuntimeError("landing root incomplete")
-    bar, _ = build_bottom_navigation_bar(
-        nav_keys=["dashboard", "sales", "inventory"],
-        get_active_key=lambda: "dashboard",
-        on_select=lambda _k: None,
-        on_more=lambda: None,
-        bgcolor="#ffffff",
-        indicator_color="#6C63FF",
-    )
-    if len(bar.destinations) < 2:
-        raise RuntimeError("bottom nav needs 2+ destinations")
-    if len(mobile_tabs_for_keys(["settings"])) < 2:
-        raise RuntimeError("mobile tabs edge case failed")
-    pulse, _alerts = compose_business_pulse(
-        revenue=1000, net=100, margin_pct=15, low_stock_count=2,
-        sales_count=10, expense_count=3,
-    )
-    if not pulse:
-        raise RuntimeError("business pulse empty")
-    tiers = {
-        0: "desktop",
-        390: "phone",
-        800: "tablet",
-        1280: "desktop",
-    }
-    for w, expected in tiers.items():
-        if layout_tier(_Page(w)) != expected:
-            raise RuntimeError(f"layout_tier width={w} expected {expected}")
-    ok("ui modules", "landing, mobile shell, responsive layout")
+    if not app.routes:
+        raise RuntimeError("FastAPI app has no routes")
+    ok("api", "FastAPI app loads")
 
 
 def check_compile() -> None:
     import py_compile
 
     files = [
-        "main.py",
-        "ui/landing.py",
-        "ui/mobile_shell.py",
-        "ui/responsive.py",
-        "ui/main_views.py",
-        "ui/auth_views.py",
+        "backend/run.py",
+        "backend/app/main.py",
         "database/db.py",
         "services/services.py",
     ]

@@ -8,10 +8,12 @@ User=CHANGE_ME_USER
 WorkingDirectory=/home/CHANGE_ME_USER/Downloads/deskreen-master/zenith_v5
 Environment=BIZTRACK_ENV=production
 Environment=DATABASE_URL=postgresql+psycopg://CHANGE_ME_USER:CHANGE_ME_PASSWORD@CHANGE_ME_HOST:5432/biztrack?sslmode=require
+Environment=JWT_SECRET=CHANGE_ME_STRONG_SECRET
+Environment=API_PORT=8000
+Environment=PUBLIC_APP_URL=https://CHANGE_ME_DOMAIN
 Environment=ZENITH_QR_BASE_URL=https://CHANGE_ME_DOMAIN
 Environment=BIZTRACK_ALLOW_PUBLIC_REGISTER=false
-Environment=PORT=8080
-ExecStart=/home/CHANGE_ME_USER/Downloads/deskreen-master/zenith_v5/.venv/bin/python main.py
+ExecStart=/home/CHANGE_ME_USER/Downloads/deskreen-master/zenith_v5/.venv/bin/python -m backend.run
 Restart=always
 RestartSec=5
 TimeoutStartSec=30

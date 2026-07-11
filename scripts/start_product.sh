@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Start BizTrack as a working product (PostgreSQL + app), not a SQLite demo.
+# Start Chawa Smati as a working product (PostgreSQL + FastAPI + React).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-PORT="${APP_PORT:-8080}"
+PORT="${FRONTEND_PORT:-80}"
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker is required. Install Docker Engine or Docker Desktop."
@@ -18,7 +18,7 @@ fi
 
 if [[ ! -f .env ]]; then
   cp .env.docker.example .env
-  echo "Created .env from .env.docker.example — edit POSTGRES_PASSWORD before public deploy."
+  echo "Created .env from .env.docker.example — edit POSTGRES_PASSWORD and JWT_SECRET before public deploy."
 fi
 
 IMPORT_SQLITE="${IMPORT_SQLITE:-0}"
@@ -26,11 +26,12 @@ if [[ "${1:-}" == "--import-sqlite" ]] || [[ "$IMPORT_SQLITE" == "1" ]]; then
   if [[ -f zenith.db ]]; then
     cat > docker-compose.override.yml <<'YAML'
 services:
-  app:
+  backend:
     environment:
       SQLITE_URL: sqlite:////import/zenith.db
     volumes:
       - ./zenith.db:/import/zenith.db:ro
+    command: ["python", "deploy/docker/entrypoint.py"]
 YAML
     echo "Will import zenith.db into PostgreSQL on first start."
   else
@@ -38,12 +39,12 @@ YAML
   fi
 fi
 
-export APP_PORT="$PORT"
-echo "Building and starting BizTrack product stack..."
+export FRONTEND_PORT="$PORT"
+echo "Building and starting Chawa Smati product stack..."
 docker compose up -d --build
 
 echo ""
-echo "BizTrack product is starting."
-echo "  Local:   http://127.0.0.1:${PORT}/"
-echo "  Health:  python scripts/health_check.py http://127.0.0.1:${PORT}/"
-echo "  Logs:    docker compose logs -f app"
+echo "Chawa Smati product is starting."
+echo "  Local UI:  http://127.0.0.1:${PORT}/"
+echo "  Health:    python scripts/health_check.py http://127.0.0.1:${PORT}/api/health"
+echo "  Logs:      docker compose logs -f backend frontend"
