@@ -83,6 +83,14 @@ export async function updateStock(id: number, stock: number) {
   return data;
 }
 
+export async function updateProductPricing(
+  id: number,
+  payload: { price: number; cost_price?: number },
+) {
+  const { data } = await api.patch(`/inventory/products/${id}/pricing`, payload);
+  return data;
+}
+
 export async function fetchIncomingTransfers() {
   const { data } = await api.get("/inventory/transfers/incoming");
   return data as TransferRequest[];

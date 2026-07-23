@@ -97,6 +97,24 @@ def update_stock(
     return api_call(svc.set_stock, product_id, stock)
 
 
+class ProductPricingIn(BaseModel):
+    price: float = Field(ge=0)
+    cost_price: float | None = Field(default=None, ge=0)
+
+
+@router.patch("/products/{product_id}/pricing")
+def update_pricing(
+    product_id: int,
+    body: ProductPricingIn,
+    svc: Annotated[InventoryService, Depends(get_inventory_service)],
+):
+    """Update sell / cost price without rewriting the full product."""
+    kwargs: dict[str, Any] = {"price": body.price}
+    if body.cost_price is not None:
+        kwargs["cost_price"] = body.cost_price
+    return api_call(svc.update_product, product_id, **kwargs)
+
+
 @router.delete("/products/{product_id}")
 def delete_product(product_id: int, svc: Annotated[InventoryService, Depends(get_inventory_service)]):
     api_call(svc.delete_product, product_id)

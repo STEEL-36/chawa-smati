@@ -11,10 +11,10 @@ import {
   createProduct, createStockRequest, deleteProduct,
   dispatchTransfer, fetchOutgoingTransfers, fetchProducts,
   fetchTransferCapabilities, fetchTransferHistory, fetchTransferReports, Product,
-  generateTransferToken, receiveTransfer, TransferRequest, updateProduct, updateStock,
+  generateTransferToken, receiveTransfer, TransferRequest, updateProduct, updateProductPricing, updateStock,
   validateTransferToken, validateReceiveToken,
 } from "@/services/inventory";
-import { apiErrorMessage, formatDate, formatMoney } from "@/utils/format";
+import { apiErrorMessage, formatDate } from "@/utils/format";
 import { invalidateAfterInventory } from "@/utils/queryInvalidation";
 
 const xferCols = [
@@ -38,6 +38,8 @@ export default function InventoryPage() {
   const [pageSize, setPageSize] = useState(25);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [stockDlg, setStockDlg] = useState<{ id: number; stock: number } | null>(null);
+  /** Draft sell/cost prices keyed by product id — saved only when user clicks Save. */
+  const [priceDrafts, setPriceDrafts] = useState<Record<number, { price: string; cost_price: string }>>({});
   const [form, setForm] = useState({ name: "", price: 0, cost_price: 0, stock: 0, min_stock: 5 });
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -114,6 +116,60 @@ export default function InventoryPage() {
     onError: (e) => setError(apiErrorMessage(e)),
   });
 
+  const priceMut = useMutation({
+    mutationFn: (payload: { id: number; price: number; cost_price: number }) =>
+      updateProductPricing(payload.id, { price: payload.price, cost_price: payload.cost_price }),
+    onSuccess: (_data, vars) => {
+      invalidateAll();
+      setPriceDrafts((prev) => {
+        const next = { ...prev };
+        delete next[vars.id];
+        return next;
+      });
+      setSuccess("Price saved.");
+      setError("");
+    },
+    onError: (e) => setError(apiErrorMessage(e)),
+  });
+
+  const draftFor = (r: Product) => {
+    const id = r.id!;
+    const d = priceDrafts[id];
+    return {
+      price: d?.price ?? String(r.price ?? 0),
+      cost_price: d?.cost_price ?? String(r.cost_price ?? 0),
+    };
+  };
+
+  const setDraftField = (r: Product, field: "price" | "cost_price", value: string) => {
+    if (!r.id) return;
+    const cur = draftFor(r);
+    setPriceDrafts((prev) => ({
+      ...prev,
+      [r.id!]: { ...cur, [field]: value },
+    }));
+  };
+
+  const isPriceDirty = (r: Product) => {
+    const d = draftFor(r);
+    return Number(d.price) !== Number(r.price) || Number(d.cost_price) !== Number(r.cost_price ?? 0);
+  };
+
+  const saveRowPrice = (r: Product) => {
+    if (!r.id) return;
+    const d = draftFor(r);
+    const price = Number(d.price);
+    const cost_price = Number(d.cost_price);
+    if (Number.isNaN(price) || Number.isNaN(cost_price) || price < 0 || cost_price < 0) {
+      setError("Price and cost must be valid numbers ≥ 0.");
+      return;
+    }
+    if (!isPriceDirty(r)) {
+      setSuccess("No price changes to save.");
+      return;
+    }
+    priceMut.mutate({ id: r.id, price, cost_price });
+  };
   const createReqMut = useMutation({
     mutationFn: () => {
       const line = reqForm.product_id === "custom_item"
@@ -453,18 +509,77 @@ export default function InventoryPage() {
         <Typography variant="subtitle1" fontWeight={700}>All Products</Typography>
       </Stack>
       <Divider sx={{ mb: 2 }} />
+      {(error || success) && (
+        <Box sx={{ mb: 1.5 }}>
+          {error && <Alert severity="error" onClose={() => setError("")} sx={{ mb: 1 }}>{error}</Alert>}
+          {success && <Alert severity="success" onClose={() => setSuccess("")}>{success}</Alert>}
+        </Box>
+      )}
       {!collapsedSections.products && (
         <DataTable<Product>
           columns={[
             { id: "name", label: "Product" },
-            { id: "price", label: "Price", align: "right", render: (r) => formatMoney(r.price) },
-            { id: "cost_price", label: "Cost", align: "right", render: (r) => formatMoney(r.cost_price ?? 0) },
+            {
+              id: "price",
+              label: "Sell price",
+              align: "right",
+              render: (r) => (
+                <TextField
+                  type="number"
+                  size="small"
+                  value={draftFor(r).price}
+                  disabled={priceMut.isPending}
+                  onChange={(e) => setDraftField(r, "price", e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      saveRowPrice(r);
+                    }
+                  }}
+                  inputProps={{ min: 0, step: "0.01" }}
+                  sx={{ width: 120 }}
+                  InputProps={{ sx: { fontSize: 13 } }}
+                />
+              ),
+            },
+            {
+              id: "cost_price",
+              label: "Cost",
+              align: "right",
+              render: (r) => (
+                <TextField
+                  type="number"
+                  size="small"
+                  value={draftFor(r).cost_price}
+                  disabled={priceMut.isPending}
+                  onChange={(e) => setDraftField(r, "cost_price", e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      saveRowPrice(r);
+                    }
+                  }}
+                  inputProps={{ min: 0, step: "0.01" }}
+                  sx={{ width: 120 }}
+                  InputProps={{ sx: { fontSize: 13 } }}
+                />
+              ),
+            },
             { id: "stock", label: "Stock", align: "right", render: (r) => <Chip size="small" label={r.stock} color={r.is_low_stock ? "warning" : "default"} /> },
             { id: "min_stock", label: "Min", align: "right" },
             {
               id: "actions", label: "", align: "right",
               render: (r) => (
-                <Stack direction="row" spacing={1} justifyContent="flex-end">
+                <Stack direction="row" spacing={1} justifyContent="flex-end" alignItems="center">
+                  <Button
+                    size="small"
+                    variant="contained"
+                    color="success"
+                    disabled={!isPriceDirty(r) || priceMut.isPending}
+                    onClick={() => saveRowPrice(r)}
+                  >
+                    Save price
+                  </Button>
                   <Button size="small" onClick={() => startEdit(r)}>Edit</Button>
                   <Button size="small" onClick={() => setStockDlg({ id: r.id!, stock: r.stock })}>Stock</Button>
                   <Button size="small" color="error" onClick={() => r.id && deleteMut.mutate(r.id)}>Delete</Button>
