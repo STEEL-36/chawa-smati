@@ -1,11 +1,12 @@
 {
-  "name": "chawa-smati-frontend",
+  "name": "tibaerp-frontend",
   "private": true,
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
+    "dev": "node ./scripts/dev.mjs",
+    "dev:force": "node ./scripts/dev.mjs --force",
+    "build": "npx typescript -b && npx vite build",
     "preview": "vite preview",
     "lint": "eslint .",
     "test": "vitest run",
@@ -19,17 +20,26 @@
     "@mui/material": "^6.1.0",
     "@tanstack/react-query": "^5.56.0",
     "axios": "^1.7.0",
+    "prop-types": "^15.8.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-is": "^18.3.1",
     "react-router-dom": "^6.26.0",
     "zustand": "^4.5.5"
   },
   "devDependencies": {
+    "@types/node": "^20.14.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
+    "@types/react-transition-group": "^4.4.10",
     "@vitejs/plugin-react": "^4.3.1",
+    "@vitejs/plugin-react-swc": "^3.11.0",
     "typescript": "^5.5.4",
     "vite": "^5.4.0",
     "vitest": "^2.1.0"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "@swc/core": true
   }
 }

@@ -5,7 +5,7 @@ import {
 import { Link as RouterLink } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import PageHeader from "@/components/PageHeader";
-import DataTable from "@/components/DataTable";
+import DataTable, { dayGroupKey } from "@/components/DataTable";
 import { KpiGrid } from "@/components/KpiCard";
 import { createDiscountRequest, createSale, fetchSales, fetchSalesProducts, Sale } from "@/services/sales";
 import { Product } from "@/services/inventory";
@@ -13,6 +13,13 @@ import { approveSettlement, fetchRestaurant } from "@/services/restaurant";
 import { useAuthStore } from "@/store/authStore";
 import { apiErrorMessage, formatDate, formatMoney } from "@/utils/format";
 import { invalidateAfterRestaurantSettlement, invalidateAfterSale } from "@/utils/queryInvalidation";
+
+function saleProfit(r: Sale): number {
+  if (r.profit != null) return Number(r.profit);
+  const revenue = r.total_revenue ?? r.unit_price * r.quantity;
+  const unitCost = Number((r as { unit_cost?: number }).unit_cost ?? 0);
+  return revenue - unitCost * r.quantity;
+}
 
 /** Mirrors ui/main_views.py build_sales — inline Record a Sale + history (+ restaurant cashier desk). */
 export default function SalesPage() {
@@ -268,15 +275,13 @@ export default function SalesPage() {
           { id: "product_name", label: "Product" },
           { id: "quantity", label: "Qty", align: "right" },
           { id: "unit_price", label: "Unit price", align: "right", render: (r) => formatMoney(r.unit_price) },
-          { id: "total_revenue", label: "Revenue", align: "right", render: (r) => formatMoney(r.total_revenue ?? r.unit_price * r.quantity) },
           {
-            id: "profit",
-            label: "Profit",
+            id: "revenue",
+            label: "Revenue",
             align: "right",
-            render: (r) => formatMoney(
-              Number(r.profit ?? ((r.total_revenue ?? r.unit_price * r.quantity) - (Number((r as { unit_cost?: number }).unit_cost ?? 0) * r.quantity))),
-            ),
+            render: (r) => formatMoney(r.total_revenue ?? r.unit_price * r.quantity),
           },
+          { id: "profit", label: "Profit", align: "right", render: (r) => formatMoney(saleProfit(r)) },
           { id: "created_at", label: "Date", render: (r) => formatDate(r.created_at) },
         ]}
         rows={data?.items ?? []}
@@ -287,6 +292,12 @@ export default function SalesPage() {
         total={data?.total ?? 0}
         onPageChange={setPage}
         onPageSizeChange={(s) => { setPageSize(s); setPage(0); }}
+        emptyMessage="No sales recorded yet"
+        groupBy={{
+          getKey: (r) => dayGroupKey(r.created_at),
+          getLabel: (k, rows) => (k === "unknown" ? "Unknown date" : formatDate(rows[0]?.created_at ?? k)),
+          sortKeys: (a, b) => b.localeCompare(a),
+        }}
       />
     </div>
   );

@@ -40,7 +40,7 @@ def _is_weak_jwt_secret(value: str) -> bool:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    app_name: str = "Chawa Smati API"
+    app_name: str = "TibaERP API"
     api_v1_prefix: str = "/api/v1"
     environment: str = os.getenv("BIZTRACK_ENV", "development")
     debug: bool = environment not in {"prod", "production"}

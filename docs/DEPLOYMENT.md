@@ -55,7 +55,7 @@ DATABASE_URL=postgresql://... ./scripts/backup_postgres.sh
 
 ## 7. Health checks
 
-- API: `http://127.0.0.1:8000/api/health` (or `http://localhost/api/health` via Docker frontend)
+- App: `http://127.0.0.1:8080/`
 - Security: `python scripts/verify_security.py`
 - Readiness score: `python scripts/score_readiness.py`
 

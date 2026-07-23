@@ -197,6 +197,9 @@ export default function UsersPage() {
           ]}
           rows={(usersQ.data as Record<string, unknown>[]) ?? []}
           loading={usersQ.isLoading}
+          groupBy={{
+            getKey: (r) => String((r as { role?: string }).role ?? "").toLowerCase() || "unknown",
+          }}
         />
       </Stack>
     ),
@@ -237,6 +240,9 @@ export default function UsersPage() {
           ]}
           rows={(limitsQ.data as Record<string, unknown>[]) ?? []}
           loading={limitsQ.isLoading}
+          groupBy={{
+            getKey: (r) => String((r as { category?: string }).category ?? (r as { role?: string }).role ?? "other"),
+          }}
         />
       </Stack>
     ),
@@ -264,6 +270,9 @@ export default function UsersPage() {
         ]}
         rows={(discountsQ.data as Record<string, unknown>[]) ?? []}
         loading={discountsQ.isLoading}
+        groupBy={{
+          getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+        }}
       />
     ),
   };

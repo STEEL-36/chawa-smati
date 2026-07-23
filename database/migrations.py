@@ -64,6 +64,13 @@ TENANT_TABLES = [
     "staff_documents",
     "letter_templates",
     "claim_routing",
+    "crm_contacts",
+    "crm_opportunities",
+    "crm_activities",
+    "crm_presets",
+    "crm_view_variants",
+    "invoice_payments",
+    "inventory_movements",
 ]
 
 
@@ -606,6 +613,103 @@ def ensure_inventory_transfer_workflow_columns():
                 )
 
 
+def ensure_transfer_token_tables():
+    """Create token-based transfer request tables (idempotent)."""
+    from database.db import Base, engine
+
+    Base.metadata.create_all(
+        bind=engine,
+        tables=[
+            Base.metadata.tables["inventory_transfer_requests"],
+            Base.metadata.tables["inventory_transfer_request_items"],
+            Base.metadata.tables["inventory_transfer_audit"],
+        ],
+    )
+    dialect = engine.dialect.name
+    if dialect != "postgresql":
+        return
+    with engine.begin() as conn:
+        for tbl in (
+            "inventory_transfer_requests",
+            "inventory_transfer_request_items",
+            "inventory_transfer_audit",
+        ):
+            conn.execute(text(f'ALTER TABLE "{tbl}" ENABLE ROW LEVEL SECURITY'))
+            conn.execute(text(f'ALTER TABLE "{tbl}" FORCE ROW LEVEL SECURITY'))
+        conn.execute(
+            text(
+                """
+                DO $$ BEGIN
+                  IF NOT EXISTS (
+                    SELECT 1 FROM pg_policies
+                    WHERE tablename = 'inventory_transfer_requests'
+                      AND policyname = 'xfer_req_tenant'
+                  ) THEN
+                    CREATE POLICY xfer_req_tenant ON inventory_transfer_requests
+                    FOR ALL
+                    USING (
+                      requesting_org_id = app_current_org_id()
+                      OR supplying_org_id = app_current_org_id()
+                    )
+                    WITH CHECK (
+                      requesting_org_id = app_current_org_id()
+                      OR supplying_org_id = app_current_org_id()
+                    );
+                  END IF;
+
+                  IF NOT EXISTS (
+                    SELECT 1 FROM pg_policies
+                    WHERE tablename = 'inventory_transfer_request_items'
+                      AND policyname = 'xfer_item_tenant'
+                  ) THEN
+                    CREATE POLICY xfer_item_tenant ON inventory_transfer_request_items
+                    FOR ALL
+                    USING (
+                      EXISTS (
+                        SELECT 1 FROM inventory_transfer_requests r
+                        WHERE r.id = inventory_transfer_request_items.request_id
+                        AND (r.requesting_org_id = app_current_org_id() OR r.supplying_org_id = app_current_org_id())
+                      )
+                    )
+                    WITH CHECK (
+                      EXISTS (
+                        SELECT 1 FROM inventory_transfer_requests r
+                        WHERE r.id = inventory_transfer_request_items.request_id
+                        AND (r.requesting_org_id = app_current_org_id() OR r.supplying_org_id = app_current_org_id())
+                      )
+                    );
+                  END IF;
+
+                  IF NOT EXISTS (
+                    SELECT 1 FROM pg_policies
+                    WHERE tablename = 'inventory_transfer_audit'
+                      AND policyname = 'xfer_audit_tenant'
+                  ) THEN
+                    CREATE POLICY xfer_audit_tenant ON inventory_transfer_audit
+                    FOR ALL
+                    USING (
+                      organization_id = app_current_org_id()
+                      OR EXISTS (
+                        SELECT 1 FROM inventory_transfer_requests r
+                        WHERE r.id = inventory_transfer_audit.request_id
+                        AND (r.requesting_org_id = app_current_org_id() OR r.supplying_org_id = app_current_org_id())
+                      )
+                    )
+                    WITH CHECK (
+                      organization_id = app_current_org_id()
+                      OR EXISTS (
+                        SELECT 1 FROM inventory_transfer_requests r
+                        WHERE r.id = inventory_transfer_audit.request_id
+                        AND (r.requesting_org_id = app_current_org_id() OR r.supplying_org_id = app_current_org_id())
+                      )
+                    );
+                  END IF;
+                END $$;
+                """
+            )
+        )
+
+
 def ensure_product_initial_stock_column():
     """Add initial_stock to products and backfill existing rows."""
     dialect = engine.dialect.name
@@ -795,6 +899,11 @@ def ensure_performance_indexes():
         ("invoices", "ix_invoices_org_created", "organization_id, created_at"),
         ("products", "ix_products_org_name", "organization_id, name"),
         ("background_jobs", "ix_jobs_status_created", "status, created_at"),
+        ("journal_lines", "ix_journal_lines_entry", "entry_id"),
+        ("journal_lines", "ix_journal_lines_account", "account_id"),
+        ("invoice_lines", "ix_invoice_lines_invoice", "invoice_id"),
+        ("invoice_lines", "ix_invoice_lines_product", "product_id"),
+        ("sales", "ix_sales_product", "product_id"),
     ]
     with engine.begin() as conn:
         for table, idx_name, cols in specs:
@@ -1224,4 +1333,31 @@ def ensure_platform_saas_tables():
                 )
             )
             db.commit()
+
+
+def migrate_erp_foundation():
+    """Ensure erp foundation columns are present on existing tables."""
+    with engine.begin() as conn:
+        # 1. products column check
+        if _table_exists(conn, "products"):
+            cols = _table_columns(conn, "products")
+            if "product_type" not in cols:
+                conn.execute(text('ALTER TABLE "products" ADD COLUMN product_type VARCHAR(50) DEFAULT \'storable\''))
+                conn.execute(text("UPDATE products SET product_type = 'storable' WHERE product_type IS NULL"))
+
+        # 2. invoices column check
+        if _table_exists(conn, "invoices"):
+            cols = _table_columns(conn, "invoices")
+            if "customer_id" not in cols:
+                conn.execute(text('ALTER TABLE "invoices" ADD COLUMN customer_id INTEGER DEFAULT NULL'))
+            if "amount_paid" not in cols:
+                conn.execute(text('ALTER TABLE "invoices" ADD COLUMN amount_paid FLOAT DEFAULT 0.0'))
+
+        # 3. sales column check
+        if _table_exists(conn, "sales"):
+            cols = _table_columns(conn, "sales")
+            if "customer_id" not in cols:
+                conn.execute(text('ALTER TABLE "sales" ADD COLUMN customer_id INTEGER DEFAULT NULL'))
+            if "invoice_id" not in cols:
+                conn.execute(text('ALTER TABLE "sales" ADD COLUMN invoice_id INTEGER DEFAULT NULL'))
 

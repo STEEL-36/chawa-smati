@@ -131,6 +131,9 @@ export default function ExpensesPage() {
         page={page} pageSize={pageSize} total={data?.total ?? 0}
         onPageChange={setPage}
         onPageSizeChange={(s) => { setPageSize(s); setPage(0); }}
+        groupBy={{
+          getKey: (r) => String((r as { category?: string }).category ?? "Other"),
+        }}
       />
     </div>
   );

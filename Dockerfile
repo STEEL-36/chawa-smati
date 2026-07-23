@@ -1,20 +1,20 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential libpq-dev curl \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libpq5 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt requirements.txt
-COPY backend/requirements.txt backend/requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt -r backend/requirements.txt
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-ENV PYTHONUNBUFFERED=1
-ENV PYTHONPATH=/app
+ENV PYTHONUNBUFFERED=1 \
+    BIZTRACK_ENV=production \
+    PORT=8080
 
-EXPOSE 8000
+EXPOSE 8080
 
-CMD ["python", "-m", "backend.run"]
+CMD ["python", "deploy/docker/entrypoint.py"]

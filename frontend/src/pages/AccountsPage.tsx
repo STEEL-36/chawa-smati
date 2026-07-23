@@ -447,6 +447,9 @@ export default function AccountsPage() {
                 ]}
                 rows={(limitsQ.data as Record<string, unknown>[]) ?? []}
                 loading={limitsQ.isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { category?: string }).category ?? "other"),
+                }}
               />
             </Stack>
           ),
@@ -551,6 +554,9 @@ export default function AccountsPage() {
                 ]}
                 rows={(billsQ.data as Record<string, unknown>[]) ?? []}
                 loading={billsQ.isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+                }}
               />
             </Stack>
           ),
@@ -663,6 +669,9 @@ export default function AccountsPage() {
                   ]}
                   rows={(txQ.data as Record<string, unknown>[]) ?? []}
                   loading={txQ.isLoading}
+                  groupBy={{
+                    getKey: (r) => String((r as { type?: string }).type ?? "").toLowerCase() || "other",
+                  }}
                 />
               )}
             </>
@@ -706,6 +715,9 @@ export default function AccountsPage() {
                 ]}
                 rows={(assetsQ.data as Record<string, unknown>[]) ?? []}
                 loading={assetsQ.isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { asset_type?: string }).asset_type ?? "").toLowerCase() || "other",
+                }}
               />
             </>
           ),

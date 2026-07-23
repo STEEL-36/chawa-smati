@@ -399,6 +399,9 @@ export default function SettingsPage() {
             ]}
             rows={(usersQ.data as Record<string, unknown>[]) ?? []}
             loading={usersQ.isLoading}
+            groupBy={{
+              getKey: (r) => String((r as { role?: string }).role ?? "").toLowerCase() || "unknown",
+            }}
           />
         </Stack>
       ),
@@ -427,6 +430,9 @@ export default function SettingsPage() {
                   { id: "yearly", label: "Yearly", align: "right" },
             ]}
             rows={(limitsQ.data as Record<string, unknown>[]) ?? []}
+            groupBy={{
+              getKey: (r) => String((r as { category?: string }).category ?? "other"),
+            }}
           />
         </Stack>
       ),

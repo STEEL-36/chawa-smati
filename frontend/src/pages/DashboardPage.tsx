@@ -227,6 +227,9 @@ export default function DashboardPage() {
               rows={activityRows}
               loading={activityQ.isLoading}
               emptyMessage="No recent transactions"
+              groupBy={{
+                getKey: (r) => String((r as { type?: string }).type ?? "").toLowerCase() || "other",
+              }}
             />
           </CardContent>
         </Card>

@@ -386,6 +386,9 @@ export default function RestaurantPage() {
               }] : []),
             ]}
             rows={served}
+            groupBy={{
+              getKey: (r) => String((r as { station?: string }).station ?? "").trim() || "Unassigned",
+            }}
           />
         </Stack>
       ),
@@ -508,6 +511,9 @@ export default function RestaurantPage() {
                 ]}
                 rows={orders}
                 emptyMessage="No client orders"
+                groupBy={{
+                  getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+                }}
               />
             </Stack>
           )}
@@ -667,6 +673,9 @@ export default function RestaurantPage() {
             ]}
             rows={kitchenTickets}
             emptyMessage="No kitchen tickets"
+            groupBy={{
+              getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+            }}
           />
         </>
       ),

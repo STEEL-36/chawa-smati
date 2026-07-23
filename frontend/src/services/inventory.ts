@@ -19,6 +19,41 @@ export interface ProductPage {
   total_pages: number;
 }
 
+export interface TransferCapabilities {
+  can_request_stock?: boolean;
+  can_transfer_inventory?: boolean;
+  can_receive_transfers?: boolean;
+  can_view_reports?: boolean;
+  can_request?: boolean;
+  can_approve?: boolean;
+  can_view_history?: boolean;
+}
+
+export interface TransferRequest {
+  id: number;
+  token?: string | null;
+  status: string;
+  transfer_mode?: string;
+  branch?: string;
+  notes?: string;
+  expires_at?: string | null;
+  requesting_name?: string;
+  supplying_name?: string;
+  receiving_business_name?: string;
+  supplying_business_name?: string;
+  summary?: string;
+  qr_url?: string;
+  items?: {
+    id: number;
+    product_name: string;
+    requested_quantity: number;
+    dispatched_quantity: number;
+    received_quantity: number;
+    requested_product_id?: number | null;
+    from_product_id?: number | null;
+  }[];
+}
+
 export async function fetchProducts(page = 1, pageSize = 25, q = "") {
   const { data } = await api.get<ProductPage | Product[]>("/inventory/products", {
     params: { page, page_size: pageSize, q },
@@ -50,38 +85,76 @@ export async function updateStock(id: number, stock: number) {
 
 export async function fetchIncomingTransfers() {
   const { data } = await api.get("/inventory/transfers/incoming");
-  return data;
+  return data as TransferRequest[];
 }
 
 export async function fetchOutgoingTransfers() {
   const { data } = await api.get("/inventory/transfers/outgoing");
-  return data;
-}
-
-export async function fetchTransferDestinations() {
-  const { data } = await api.get("/inventory/transfers/destinations");
-  return data as { id: number; name: string; slug?: string }[];
+  return data as TransferRequest[];
 }
 
 export async function fetchTransferCapabilities() {
   const { data } = await api.get("/inventory/transfers/capabilities");
-  return data as { can_request: boolean; can_approve: boolean; can_view_history: boolean };
+  return data as TransferCapabilities;
 }
 
 export async function fetchTransferHistory(limit = 40) {
   const { data } = await api.get("/inventory/transfers/history", { params: { limit } });
-  return data;
+  return data as { legacy?: Record<string, unknown>[]; token_transfers?: TransferRequest[] };
 }
 
-export async function requestTransfer(payload: {
-  to_organization_id: number;
-  lines: { product_id: number; quantity: number }[];
-  note?: string;
+export async function fetchTransferReports(reportType = "all", limit = 100) {
+  const { data } = await api.get("/inventory/transfers/reports", { params: { report_type: reportType, limit } });
+  return data as TransferRequest[];
+}
+
+export async function createStockRequest(payload: {
+  lines: { product_id?: number; product_name?: string; quantity: number }[];
+  notes?: string;
+  branch?: string;
+  transfer_mode?: string;
 }) {
-  const { data } = await api.post("/inventory/transfers", payload);
-  return data;
+  const { data } = await api.post("/inventory/transfers/requests", payload);
+  return data as TransferRequest;
 }
 
+export async function generateTransferToken(requestId: number) {
+  const { data } = await api.post(`/inventory/transfers/requests/${requestId}/token`);
+  return data as TransferRequest;
+}
+
+export async function validateTransferToken(token: string) {
+  const { data } = await api.post("/inventory/transfers/token/validate", { token });
+  return data as TransferRequest;
+}
+
+export async function validateReceiveToken(token: string) {
+  const { data } = await api.post("/inventory/transfers/token/validate-receive", { token });
+  return data as TransferRequest;
+}
+
+export async function dispatchTransfer(requestId: number, payload: {
+  lines: { item_id: number; quantity: number; from_product_id: number }[];
+  transfer_mode?: string;
+}) {
+  const { data } = await api.post(`/inventory/transfers/requests/${requestId}/dispatch`, payload);
+  return data as TransferRequest;
+}
+
+export async function receiveTransfer(requestId: number, payload?: {
+  lines?: { item_id: number; quantity: number }[];
+  action?: string;
+}) {
+  const { data } = await api.post(`/inventory/transfers/requests/${requestId}/receive`, payload || {});
+  return data as TransferRequest;
+}
+
+export async function cancelTokenRequest(requestId: number) {
+  const { data } = await api.post(`/inventory/transfers/requests/${requestId}/cancel`);
+  return data as TransferRequest;
+}
+
+// Legacy endpoints (historical records only)
 export async function approveTransfer(transferId: number) {
   const { data } = await api.post(`/inventory/transfers/${transferId}/approve`);
   return data;

@@ -20,6 +20,7 @@ def _run_postgres_extras() -> None:
         ensure_mfa_columns,
         ensure_performance_indexes,
         ensure_postgres_rls,
+        migrate_erp_foundation,
     )
 
     enforce_postgres_email_constraints()
@@ -27,6 +28,7 @@ def _run_postgres_extras() -> None:
     ensure_mfa_columns()
     ensure_audit_log_immutability()
     ensure_postgres_rls()
+    migrate_erp_foundation()
 
 
 def main() -> int:
@@ -39,10 +41,12 @@ def main() -> int:
             migrate_legacy_multitenant,
             normalize_claim_routing_roles,
             normalize_staff_document_recipient_roles,
+            migrate_erp_foundation,
         )
 
         init_db()
         migrate_legacy_multitenant()
+        migrate_erp_foundation()
         fix_sqlite_legacy_single_column_uniques()
         normalize_staff_document_recipient_roles()
         normalize_claim_routing_roles()

@@ -162,7 +162,7 @@ export default function OnboardingPage() {
             <Typography variant="body2" color="text.secondary" textAlign="center" sx={{ fontSize: 13 }}>
               Welcome, {firstName}.
               <br />
-              Provide core details for Chawa Smati to initialize your workspace.
+              Provide core details for TibaERP to initialize your workspace.
             </Typography>
           </Stack>
 

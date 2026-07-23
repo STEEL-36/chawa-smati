@@ -197,6 +197,7 @@ def _prod(r):
         r.cost_price,
         r.stock,
         r.min_stock,
+        product_type=getattr(r, "product_type", "storable") or "storable",
         initial_stock=int(getattr(r, "initial_stock", r.stock) or 0),
     )
     p.id = r.id; p.created_at = r.created_at
@@ -204,7 +205,10 @@ def _prod(r):
 
 def _sale(r):
     s = Sale(r.product_id, r.product_name, r.quantity,
-             r.unit_price, r.unit_cost, r.created_by)
+             r.unit_price, r.unit_cost,
+             customer_id=getattr(r, "customer_id", None),
+             invoice_id=getattr(r, "invoice_id", None),
+             created_by=r.created_by)
     s.id = r.id; s.created_at = r.created_at
     return s
 
@@ -232,6 +236,8 @@ def _inv(row, lines):
         discount_percent=float(getattr(row, "discount_percent", 0) or 0),
         notes=row.notes or "",
         lines=[_line(l) for l in lines],
+        customer_id=getattr(row, "customer_id", None),
+        amount_paid=float(getattr(row, "amount_paid", 0.0) or 0.0),
         created_by=row.created_by,
         due_date=row.due_date,
     )
@@ -254,6 +260,8 @@ def _inv_list_item(row, line_subtotal: float = 0.0):
         discount_percent=float(getattr(row, "discount_percent", 0) or 0),
         notes=row.notes or "",
         lines=[],
+        customer_id=getattr(row, "customer_id", None),
+        amount_paid=float(getattr(row, "amount_paid", 0.0) or 0.0),
         created_by=row.created_by,
         due_date=row.due_date,
     )
@@ -699,20 +707,24 @@ class AuthService:
 
     def begin_mfa_enrollment(self) -> dict:
         from utils.mfa import generate_totp_secret, provisioning_uri
+        from utils.cache import cache_set
 
         if not self._user:
             raise ValueError("Not logged in.")
         secret = generate_totp_secret()
-        self._pending_mfa_secret = secret
+        # Save setup secret statelessly (expires in 10 minutes)
+        cache_set(f"pending_mfa:{self._user.id}", secret, 600)
         return {
             "secret": secret,
             "provisioning_uri": provisioning_uri(secret, self._user.email),
         }
 
     def complete_mfa_enrollment(self, code: str) -> None:
+        from utils.cache import cache_get, cache_delete
+
         if not self._user:
             raise ValueError("Not logged in.")
-        secret = (self._pending_mfa_secret or "").strip()
+        secret = (cache_get(f"pending_mfa:{self._user.id}") or "").strip()
         if not secret:
             raise ValueError("Start MFA setup first.")
         if not verify_totp(secret, str(code or "").strip()):
@@ -724,12 +736,13 @@ class AuthService:
             row.mfa_secret = secret
             row.mfa_enabled = True
             db.commit()
-        self._pending_mfa_secret = ""
+        cache_delete(f"pending_mfa:{self._user.id}")
         audit_log(
             "user.mfa_enabled",
             user_id=self._user.id,
             organization_id=self._organization_id,
         )
+
 
     def disable_mfa(self, password: str, code: str = "") -> None:
         if not self._user:
@@ -1135,7 +1148,7 @@ class InventoryService:
     def __init__(self, auth: AuthService):
         self._auth = auth
 
-    def add_product(self, name, price, cost_price, stock, min_stock):
+    def add_product(self, name, price, cost_price, stock, min_stock, product_type="storable"):
         oid = _org_id(self._auth)
         name = name.strip()
         if not name:
@@ -1159,8 +1172,21 @@ class InventoryService:
                 stock=int(stock),
                 initial_stock=int(stock),
                 min_stock=int(min_stock),
+                product_type=str(product_type or "storable").strip().lower(),
             )
             db.add(row)
+            db.flush()
+            if int(stock) > 0 and str(product_type or "storable").strip().lower() == "storable":
+                from database.db import InventoryMovementRow
+                db.add(
+                    InventoryMovementRow(
+                        organization_id=oid,
+                        product_id=row.id,
+                        quantity=float(stock),
+                        type="OPENING_BALANCE",
+                        reference="Initial stock creation",
+                    )
+                )
             db.commit()
             db.refresh(row)
             audit_action(
@@ -1208,15 +1234,25 @@ class InventoryService:
             rows = q.offset(offset).limit(page_size).all()
             return Page(items=[_prod(r) for r in rows], total=total, page=page, page_size=page_size)
 
-    def search_products(self, query: str = "", limit: int = 50) -> list:
+    def search_products(self, query: str = "", limit: int = 50, page: int | None = None, page_size: int | None = None):
         oid = _org_id(self._auth)
         q = (query or "").strip().lower()
         with get_session() as db:
             base = db.query(ProductRow).filter_by(organization_id=oid)
             if q:
                 base = base.filter(func.lower(ProductRow.name).contains(q))
-            rows = base.order_by(ProductRow.name).limit(max(1, min(limit, 200))).all()
-            return [_prod(r) for r in rows]
+            base = base.order_by(ProductRow.name)
+            
+            if page is None and page_size is None:
+                rows = base.limit(max(1, min(limit, 200))).all()
+                return [_prod(r) for r in rows]
+                
+            p = clamp_page(page)
+            ps = clamp_page_size(page_size)
+            offset = (p - 1) * ps
+            total = base.count()
+            rows = base.offset(offset).limit(ps).all()
+            return Page(items=[_prod(r) for r in rows], total=total, page=p, page_size=ps)
 
     def inventory_summary(self) -> dict:
         oid = _org_id(self._auth)
@@ -1258,12 +1294,26 @@ class InventoryService:
     def update_stock(self, pid, delta):
         oid = _org_id(self._auth)
         with get_session() as db:
-            r = db.get(ProductRow, pid)
+            r = db.query(ProductRow).filter_by(id=pid).with_for_update().first()
             if not r or r.organization_id != oid:
                 raise ValueError("Product not found.")
             new = r.stock + delta
             if new < 0:
                 raise ValueError(f"Insufficient stock. Available: {r.stock}")
+            
+            # Log movement if product tracks stock
+            if getattr(r, "product_type", "storable") == "storable" and delta != 0:
+                from database.db import InventoryMovementRow
+                db.add(
+                    InventoryMovementRow(
+                        organization_id=oid,
+                        product_id=r.id,
+                        quantity=float(delta),
+                        type="ADJUSTMENT",
+                        reference="Manual stock adjustment",
+                    )
+                )
+            
             r.stock = new
             db.commit()
             db.refresh(r)
@@ -1276,16 +1326,28 @@ class InventoryService:
         if qty < 0:
             raise ValueError("Stock cannot be negative.")
         with get_session() as db:
-            r = db.get(ProductRow, pid)
+            r = db.query(ProductRow).filter_by(id=pid).with_for_update().first()
             if not r or r.organization_id != oid:
                 raise ValueError("Product not found.")
+            delta = qty - r.stock
+            if getattr(r, "product_type", "storable") == "storable" and delta != 0:
+                from database.db import InventoryMovementRow
+                db.add(
+                    InventoryMovementRow(
+                        organization_id=oid,
+                        product_id=r.id,
+                        quantity=float(delta),
+                        type="ADJUSTMENT",
+                        reference="Manual stock override",
+                    )
+                )
             r.stock = qty
             db.commit()
             db.refresh(r)
             return _prod(r)
 
     def update_product(self, pid, name=None, price=None,
-                       cost_price=None, stock=None, min_stock=None):
+                       cost_price=None, stock=None, min_stock=None, product_type=None):
         oid = _org_id(self._auth)
         with get_session() as db:
             r = db.get(ProductRow, pid)
@@ -1298,16 +1360,29 @@ class InventoryService:
                     .first()
                 )
                 if ex and ex.id != pid:
-                    raise ValueError(f"'{name}' already exists.")
+                     raise ValueError(f"'{name}' already exists.")
                 r.name = name.strip()
             if price is not None:
                 r.price = round(float(price), 2)
             if cost_price is not None:
                 r.cost_price = round(float(cost_price), 2)
+            if product_type is not None:
+                r.product_type = str(product_type).strip().lower()
             if stock is not None:
                 delta = int(stock) - r.stock
                 if r.stock + delta < 0:
                     raise ValueError("Stock cannot go negative.")
+                if getattr(r, "product_type", "storable") == "storable" and delta != 0:
+                    from database.db import InventoryMovementRow
+                    db.add(
+                        InventoryMovementRow(
+                            organization_id=oid,
+                            product_id=r.id,
+                            quantity=float(delta),
+                            type="ADJUSTMENT",
+                            reference="Manual stock update",
+                        )
+                    )
                 r.stock = r.stock + delta
             if min_stock is not None:
                 r.min_stock = int(min_stock)
@@ -1374,20 +1449,7 @@ class InventoryService:
 
     def list_transfer_destination_workspaces(self) -> list[dict]:
         """Other registered workspaces (excluding current) — request targets."""
-        oid = _org_id(self._auth)
-        if not oid or not self.can_request_inter_workspace_inventory_transfer():
-            return []
-        with get_session() as db:
-            rows = (
-                db.query(OrganizationRow)
-                .filter(
-                    OrganizationRow.id != oid,
-                    OrganizationRow.is_active.is_(True),
-                )
-                .order_by(OrganizationRow.name)
-                .all()
-            )
-            return [{"id": r.id, "name": r.name, "slug": r.slug} for r in rows]
+        return []
 
     def list_inventory_transfer_history(self, limit: int = 40) -> list[dict]:
         """Transfers where this workspace was sender or receiver (excludes pending)."""
@@ -1602,6 +1664,18 @@ class InventoryService:
                 src = db.get(ProductRow, int(L.from_product_id))
                 q = int(L.quantity)
                 src.stock = int(src.stock) - q
+                
+                from database.db import InventoryMovementRow
+                db.add(
+                    InventoryMovementRow(
+                        organization_id=from_oid,
+                        product_id=src.id,
+                        quantity=-float(q),
+                        type="TRANSFER_OUT",
+                        reference=f"TRF-LEGACY-{t.id}",
+                    )
+                )
+                
                 pname = (L.product_name or "").strip()
                 dest = (
                     db.query(ProductRow)
@@ -1610,17 +1684,28 @@ class InventoryService:
                 )
                 if dest:
                     dest.stock = int(dest.stock) + q
+                    dest_prod = dest
                 else:
-                    db.add(
-                        ProductRow(
-                            organization_id=to_oid,
-                            name=pname,
-                            price=float(L.unit_price),
-                            cost_price=float(L.unit_cost_price),
-                            stock=q,
-                            min_stock=0,
-                        )
+                    dest_prod = ProductRow(
+                        organization_id=to_oid,
+                        name=pname,
+                        price=float(L.unit_price),
+                        cost_price=float(L.unit_cost_price),
+                        stock=q,
+                        min_stock=0,
                     )
+                    db.add(dest_prod)
+                
+                db.flush()
+                db.add(
+                    InventoryMovementRow(
+                        organization_id=to_oid,
+                        product_id=dest_prod.id,
+                        quantity=float(q),
+                        type="TRANSFER_IN",
+                        reference=f"TRF-LEGACY-{t.id}",
+                    )
+                )
             t.status = "approved"
             t.approved_by = uid
             t.approved_at = datetime.now()
@@ -1736,7 +1821,8 @@ class SalesService:
         quantity = int(quantity)
         if quantity <= 0:
             raise ValueError("Quantity must be > 0.")
-        if product.stock < quantity:
+        is_storable = getattr(product, "product_type", "storable") == "storable"
+        if is_storable and product.stock < quantity:
             raise ValueError(f"Insufficient stock. Available: {product.stock}")
         if unit_price is None:
             unit_price = product.price
@@ -1759,22 +1845,36 @@ class SalesService:
 
         # Single transaction: stock decrement + sale row (rollback together on failure).
         with get_session() as db:
-            prod_row = db.get(ProductRow, product_id)
+            prod_row = db.query(ProductRow).filter_by(id=product_id).with_for_update().first()
             if not prod_row or prod_row.organization_id != oid:
                 raise ValueError("Product not found.")
-            if prod_row.stock < quantity:
-                raise ValueError(f"Insufficient stock. Available: {prod_row.stock}")
-            prod_row.stock = prod_row.stock - quantity
+            is_storable_row = getattr(prod_row, "product_type", "storable") == "storable"
+            if is_storable_row:
+                if prod_row.stock < quantity:
+                    raise ValueError(f"Insufficient stock. Available: {prod_row.stock}")
+                prod_row.stock = prod_row.stock - quantity
             row = SaleRow(
                 organization_id=oid,
                 product_id=prod_row.id,
                 product_name=prod_row.name,
                 quantity=quantity,
                 unit_price=unit_price,
-                unit_cost=prod_row.cost_price,
+                unit_cost=prod_row.cost_price if is_storable_row else 0.0,
                 created_by=created_by,
             )
             db.add(row)
+            db.flush()
+            if is_storable_row:
+                from database.db import InventoryMovementRow
+                db.add(
+                    InventoryMovementRow(
+                        organization_id=oid,
+                        product_id=prod_row.id,
+                        quantity=-float(quantity),
+                        type="SALE",
+                        reference=f"POS-{row.id}",
+                    )
+                )
             db.commit()
             db.refresh(row)
             sale = _sale(row)
@@ -2310,6 +2410,30 @@ class InvoiceService:
                 "Invoice cash journal could not be posted; invoice remains Confirmed."
             )
 
+    def _require_invoice_cogs_journal(self, inv, total_cogs, created_by=None):
+        """Post COGS journal entry: Dr COGS 5000, Cr Inventory Asset 1200."""
+        if not self._acc or not inv or not inv.id or total_cogs <= 0:
+            return
+        oid = _org_id(self._auth)
+        ok = False
+        try:
+            ok = bool(self._acc.post_invoice_cogs_journal(inv, total_cogs, created_by=created_by))
+        except ValueError:
+            ok = False
+        if not ok:
+            self._revert_invoice_status(inv.id, oid, "Draft")
+            # Restore stock
+            with get_session() as db:
+                lines = db.query(InvoiceLineRow).filter_by(invoice_id=inv.id).all()
+                for line in lines:
+                    prod = db.get(ProductRow, line.product_id)
+                    if prod and getattr(prod, "product_type", "storable") == "storable":
+                        prod.stock = prod.stock + line.quantity
+                db.commit()
+            raise ValueError(
+                "Invoice COGS journal could not be posted; stock restored and invoice remains Draft."
+            )
+
     def _next_num(self, db, org_id: int):
         n = db.query(InvoiceRow).filter_by(organization_id=org_id).count() + 1
         return f"INV/{datetime.now().year}/{n:04d}"
@@ -2317,11 +2441,25 @@ class InvoiceService:
     def create_invoice(self, customer_name, customer_email="",
                        customer_address="", vat_percent=16.0,
                        discount_percent=0.0,
-                       notes="", due_date=None, created_by=None):
+                       notes="", due_date=None, created_by=None, customer_id=None):
         oid = _org_id(self._auth)
-        if not customer_name.strip():
-            raise ValueError("Customer name required.")
         with get_session() as db:
+            if customer_id is not None:
+                from database.db import CrmContactRow
+                contact = db.query(CrmContactRow).filter_by(id=customer_id, organization_id=oid).first()
+                if not contact:
+                    raise ValueError("Customer not found in CRM.")
+                if not customer_name or not customer_name.strip():
+                    customer_name = contact.name
+                if not customer_email or not customer_email.strip():
+                    customer_email = contact.email or ""
+                if not customer_address or not customer_address.strip():
+                    customer_address = contact.company or ""
+            
+            customer_name = customer_name or ""
+            if not customer_name.strip():
+                raise ValueError("Customer name required.")
+
             if due_date is None:
                 org = db.get(OrganizationRow, oid)
                 due_days = int(getattr(org, "default_invoice_due_days", 30) or 0)
@@ -2336,6 +2474,7 @@ class InvoiceService:
                 vat_percent=float(vat_percent or 0),
                 discount_percent=max(0.0, float(discount_percent or 0)),
                 notes=notes.strip(),
+                customer_id=customer_id,
                 created_by=created_by,
             )
             db.add(row)
@@ -2402,6 +2541,8 @@ class InvoiceService:
     def confirm(self, iid, *, post_journals: bool = True):
         """Confirm draft invoice. Set post_journals=False when sales already booked the same revenue (restaurant settlement)."""
         oid = _org_id(self._auth)
+        uid = getattr(getattr(self._auth, "current_user", None), "id", None)
+        
         with get_session() as db:
             r = db.get(InvoiceRow, iid)
             if not r or r.organization_id != oid:
@@ -2411,36 +2552,139 @@ class InvoiceService:
             lines = db.query(InvoiceLineRow).filter_by(invoice_id=iid).all()
             if not lines:
                 raise ValueError("Add at least one line first.")
+            
+            # Step 1: Validate and reserve stock for storable products
+            storable_updates = []
+            total_cogs = 0.0
+            
+            for line in lines:
+                prod = db.query(ProductRow).filter_by(id=line.product_id).with_for_update().first()
+                if not prod or prod.organization_id != oid:
+                    raise ValueError(f"Product '{line.product_name}' not found.")
+                
+                is_storable = getattr(prod, "product_type", "storable") == "storable"
+                if is_storable:
+                    if prod.stock < line.quantity:
+                        raise ValueError(f"Insufficient stock for '{prod.name}'. Available: {prod.stock}")
+                    storable_updates.append((prod, line.quantity, prod.cost_price))
+                    total_cogs += round(line.quantity * prod.cost_price, 2)
+            
+            # Step 2: Apply stock decrements, log inventory movements, and create SaleRow records
+            for prod, qty, cost in storable_updates:
+                prod.stock = prod.stock - qty
+                from database.db import InventoryMovementRow
+                mv = InventoryMovementRow(
+                    organization_id=oid,
+                    product_id=prod.id,
+                    quantity=-float(qty),
+                    type="SALE",
+                    reference=f"INV-{r.invoice_number or iid}",
+                )
+                db.add(mv)
+            
+            # Create SaleRow records for all invoice lines
+            for line in lines:
+                p_db = db.get(ProductRow, line.product_id)
+                is_st = getattr(p_db, "product_type", "storable") == "storable"
+                
+                sale_row = SaleRow(
+                    organization_id=oid,
+                    product_id=line.product_id,
+                    product_name=line.product_name,
+                    quantity=int(line.quantity),
+                    unit_price=line.unit_price,
+                    unit_cost=p_db.cost_price if is_st else 0.0,
+                    customer_id=r.customer_id,
+                    invoice_id=r.id,
+                    created_by=uid,
+                )
+                db.add(sale_row)
+            
             r.status = "Confirmed"
             db.commit()
+            
             audit_action(
                 self._auth,
                 "invoice.confirm",
                 resource_type="invoice",
                 resource_id=str(iid),
             )
+            
         inv = self.get_by_id(iid)
         if post_journals:
-            uid = getattr(getattr(self._auth, "current_user", None), "id", None)
             self._require_invoice_confirm_journal(inv, created_by=uid)
+            if total_cogs > 0.0:
+                self._require_invoice_cogs_journal(inv, total_cogs, created_by=uid)
         return inv
 
     def mark_paid(self, iid, *, post_journals: bool = True):
-        """Mark confirmed invoice paid. Set post_journals=False when cash was already booked via POS sale journals."""
+        uid = getattr(getattr(self._auth, "current_user", None), "id", None)
+        return self.receive_payment(iid, amount=None, payment_method="cash", reference="Marked Paid", created_by=uid, post_journals=post_journals)
+
+    def receive_payment(self, invoice_id, amount=None, payment_method="cash", reference="", created_by=None, post_journals: bool = True):
         oid = _org_id(self._auth)
         with get_session() as db:
-            r = db.get(InvoiceRow, iid)
+            r = db.get(InvoiceRow, invoice_id)
             if not r or r.organization_id != oid:
                 raise ValueError("Invoice not found.")
-            if r.status != "Confirmed":
-                raise ValueError("Only Confirmed invoices can be paid.")
-            r.status = "Paid"
+            if r.status not in ("Confirmed", "Partially Paid"):
+                raise ValueError("Can only pay Confirmed or Partially Paid invoices.")
+            
+            lines = db.query(InvoiceLineRow).filter_by(invoice_id=invoice_id).all()
+            inv_domain = _inv(r, lines)
+            total = inv_domain.total
+            current_paid = float(r.amount_paid or 0.0)
+            remaining = round(max(0.0, total - current_paid), 2)
+            
+            if amount is None:
+                amount = remaining
+            else:
+                amount = round(float(amount), 2)
+            
+            if amount <= 0:
+                raise ValueError("Payment amount must be greater than zero.")
+            if amount > remaining + 0.01:
+                raise ValueError(f"Payment exceeds remaining invoice balance. Remaining: {remaining}")
+            
+            from database.db import InvoicePaymentRow
+            pay_row = InvoicePaymentRow(
+                invoice_id=invoice_id,
+                amount=amount,
+                payment_method=payment_method,
+                reference=reference,
+            )
+            db.add(pay_row)
+            
+            new_paid = round(current_paid + amount, 2)
+            r.amount_paid = new_paid
+            
+            if new_paid >= total - 0.01:
+                r.status = "Paid"
+            else:
+                r.status = "Partially Paid"
+                
             db.commit()
-        inv = self.get_by_id(iid)
-        if post_journals:
-            uid = getattr(getattr(self._auth, "current_user", None), "id", None)
-            self._require_invoice_paid_journal(inv, created_by=uid)
-        return inv
+            db.refresh(r)
+            
+            inv_domain = _inv(r, lines)
+            
+            if post_journals:
+                ok = False
+                try:
+                    ok = bool(self._acc.post_payment_journal(inv_domain, amount, payment_method, reference, created_by=created_by))
+                except ValueError:
+                    ok = False
+                if not ok:
+                    r.amount_paid = current_paid
+                    if current_paid == 0.0:
+                        r.status = "Confirmed"
+                    else:
+                        r.status = "Partially Paid"
+                    db.delete(pay_row)
+                    db.commit()
+                    raise ValueError("Payment journal entry could not be posted; payment rolled back.")
+            
+            return inv_domain
 
     def cancel(self, iid):
         oid = _org_id(self._auth)
@@ -2728,10 +2972,17 @@ class AccountsService:
             acc = db.get(AccountRow, account_id)
             if not acc or acc.organization_id != oid:
                 return 0.0
-            lines = db.query(JournalLineRow).filter_by(
-                account_id=account_id
-            ).all()
-            return round(sum(l.debit - l.credit for l in lines), 2)
+            res = (
+                db.query(
+                    func.sum(JournalLineRow.debit),
+                    func.sum(JournalLineRow.credit),
+                )
+                .filter(JournalLineRow.account_id == account_id)
+                .first()
+            )
+            debit_sum = res[0] or 0.0
+            credit_sum = res[1] or 0.0
+            return round(debit_sum - credit_sum, 2)
 
     def create_journal_entry(self, reference, date, description,
                               lines_data, created_by=None):
@@ -2762,8 +3013,7 @@ class AccountsService:
                 created_by=created_by,
             )
             db.add(entry)
-            db.commit()
-            db.refresh(entry)
+            db.flush()
             for ld in lines_data:
                 db.add(
                     JournalLineRow(
@@ -2943,20 +3193,339 @@ class AccountsService:
             return False
         return True
 
-    def get_journal_entries(self):
+    def post_invoice_cogs_journal(self, inv, total_cogs, created_by=None) -> bool:
+        """On confirm: Dr COGS 5000, Cr Inventory Asset 1200."""
+        if not inv or not getattr(inv, "id", None) or total_cogs <= 0:
+            return False
+        code_map = self._account_ids_by_code(("5000", "1200"))
+        if not code_map:
+            return False
+        due = getattr(inv, "issue_date", None) or getattr(inv, "created_at", None)
+        if isinstance(due, datetime):
+            jd = due.date()
+        elif isinstance(due, date):
+            jd = due
+        else:
+            jd = date.today()
+        ref = f"INV-COGS-{inv.id}"
+        desc = f"COGS for invoice {getattr(inv, 'invoice_number', inv.id)}"
+        lines_data = [
+            {
+                "account_id": code_map["5000"],
+                "label": "Cost of goods sold",
+                "debit": round(float(total_cogs), 2),
+                "credit": 0.0,
+            },
+            {
+                "account_id": code_map["1200"],
+                "label": "Inventory asset",
+                "debit": 0.0,
+                "credit": round(float(total_cogs), 2),
+            },
+        ]
+        try:
+            self.create_journal_entry(ref, jd, desc, lines_data, created_by=created_by)
+        except ValueError:
+            return False
+        return True
+
+    def post_payment_journal(self, inv, amount, payment_method="cash", reference="", created_by=None) -> bool:
+        """On payment: Dr Cash 1000, Cr Accounts Receivable 1100."""
+        if not inv or not getattr(inv, "id", None) or amount <= 0:
+            return False
+        code_map = self._account_ids_by_code(("1000", "1100"))
+        if not code_map:
+            return False
+        ref = f"PAY-{inv.id}-{int(datetime.now().timestamp())}"
+        if reference:
+            ref = f"{ref}-{reference}"
+        desc = f"Payment of {amount} received for invoice {getattr(inv, 'invoice_number', inv.id)} via {payment_method}"
+        lines_data = [
+            {
+                "account_id": code_map["1000"],
+                "label": f"Cash received ({payment_method})",
+                "debit": round(float(amount), 2),
+                "credit": 0.0,
+            },
+            {
+                "account_id": code_map["1100"],
+                "label": "Clear AR",
+                "debit": 0.0,
+                "credit": round(float(amount), 2),
+            },
+        ]
+        try:
+            self.create_journal_entry(ref, date.today(), desc, lines_data, created_by=created_by)
+        except ValueError:
+            return False
+        return True
+
+    def get_journal_entries(self, page: int | None = None, page_size: int | None = None):
         oid = _org_id(self._auth)
         with get_session() as db:
-            rows = (
+            q = (
                 db.query(JournalEntryRow)
                 .filter_by(organization_id=oid)
                 .order_by(JournalEntryRow.date.desc())
-                .all()
             )
+            if page is None and page_size is None:
+                rows = q.all()
+                result = []
+                for row in rows:
+                    lines = db.query(JournalLineRow).filter_by(entry_id=row.id).all()
+                    result.append(_je(row, lines))
+                return result
+                
+            p = clamp_page(page)
+            ps = clamp_page_size(page_size)
+            offset = (p - 1) * ps
+            total = q.count()
+            rows = q.offset(offset).limit(ps).all()
             result = []
             for row in rows:
                 lines = db.query(JournalLineRow).filter_by(entry_id=row.id).all()
                 result.append(_je(row, lines))
-            return result
+            return Page(items=result, total=total, page=p, page_size=ps)
+
+    def get_trial_balance(self) -> list[dict]:
+        oid = _org_id(self._auth)
+        with get_session() as db:
+            accounts = db.query(AccountRow).filter_by(organization_id=oid, is_active=True).all()
+            from sqlalchemy import func
+            sums = (
+                db.query(
+                    JournalLineRow.account_id,
+                    func.sum(JournalLineRow.debit).label("debit"),
+                    func.sum(JournalLineRow.credit).label("credit")
+                )
+                .join(JournalEntryRow, JournalEntryRow.id == JournalLineRow.entry_id)
+                .filter(JournalEntryRow.organization_id == oid)
+                .group_by(JournalLineRow.account_id)
+                .all()
+            )
+            sums_map = {s.account_id: (s.debit or 0.0, s.credit or 0.0) for s in sums}
+            records = []
+            for acc in accounts:
+                deb, cred = sums_map.get(acc.id, (0.0, 0.0))
+                net_deb = 0.0
+                net_cred = 0.0
+                if acc.type in ("asset", "expense"):
+                    diff = deb - cred
+                    if diff >= 0:
+                        net_deb = diff
+                    else:
+                        net_cred = -diff
+                else:
+                    diff = cred - deb
+                    if diff >= 0:
+                        net_cred = diff
+                    else:
+                        net_deb = -diff
+                records.append({
+                    "account_id": acc.id,
+                    "code": acc.code,
+                    "name": acc.name,
+                    "type": acc.type,
+                    "debit": round(net_deb, 2),
+                    "credit": round(net_cred, 2)
+                })
+            return records
+
+    def get_ar_aging(self) -> dict:
+        oid = _org_id(self._auth)
+        with get_session() as db:
+            invoices = (
+                db.query(InvoiceRow)
+                .filter_by(organization_id=oid)
+                .filter(InvoiceRow.status.in_(("Confirmed", "Partially Paid")))
+                .all()
+            )
+            categories = {"current": 0.0, "31_60": 0.0, "61_90": 0.0, "over_90": 0.0}
+            total_sum = 0.0
+            details = []
+            for inv in invoices:
+                lines = db.query(InvoiceLineRow).filter_by(invoice_id=inv.id).all()
+                subtotal = sum(float(l.quantity or 0) * float(l.unit_price or 0) for l in lines)
+                discount = round(subtotal * (float(inv.discount_percent or 0) / 100.0), 2)
+                net = subtotal - discount
+                vat = round(net * (float(inv.vat_percent or 0) / 100.0), 2)
+                total = round(net + vat, 2)
+                outstanding = round(total - float(inv.amount_paid or 0), 2)
+                if outstanding <= 0:
+                    continue
+                
+                due_date = inv.due_date or inv.created_at.date()
+                if isinstance(due_date, datetime):
+                    due_date = due_date.date()
+                days = (date.today() - due_date).days
+                
+                cat = "current"
+                if days <= 30:
+                    cat = "current"
+                elif 31 <= days <= 60:
+                    cat = "31_60"
+                elif 61 <= days <= 90:
+                    cat = "61_90"
+                else:
+                    cat = "over_90"
+                
+                categories[cat] += outstanding
+                total_sum += outstanding
+                details.append({
+                    "invoice_id": inv.id,
+                    "invoice_number": inv.invoice_number,
+                    "customer_name": inv.customer_name,
+                    "outstanding_amount": outstanding,
+                    "days_past_due": days,
+                    "category": cat
+                })
+            
+            categories = {k: round(v, 2) for k, v in categories.items()}
+            return {
+                "categories": categories,
+                "total": round(total_sum, 2),
+                "details": details
+            }
+
+    def get_ap_aging(self) -> dict:
+        oid = _org_id(self._auth)
+        with get_session() as db:
+            bills = (
+                db.query(BillRow)
+                .filter_by(organization_id=oid)
+                .filter(BillRow.status.in_(("unpaid", "partially_paid")))
+                .all()
+            )
+            categories = {"current": 0.0, "31_60": 0.0, "61_90": 0.0, "over_90": 0.0}
+            total_sum = 0.0
+            details = []
+            for bill in bills:
+                outstanding = round(float(bill.amount or 0), 2)
+                if outstanding <= 0:
+                    continue
+                due_date = bill.due_date or bill.created_at.date()
+                if isinstance(due_date, datetime):
+                    due_date = due_date.date()
+                days = (date.today() - due_date).days
+                
+                cat = "current"
+                if days <= 30:
+                    cat = "current"
+                elif 31 <= days <= 60:
+                    cat = "31_60"
+                elif 61 <= days <= 90:
+                    cat = "61_90"
+                else:
+                    cat = "over_90"
+                
+                categories[cat] += outstanding
+                total_sum += outstanding
+                details.append({
+                    "bill_id": bill.id,
+                    "bill_number": bill.bill_number,
+                    "vendor_name": bill.vendor_name,
+                    "outstanding_amount": outstanding,
+                    "days_past_due": days,
+                    "category": cat
+                })
+            
+            categories = {k: round(v, 2) for k, v in categories.items()}
+            return {
+                "categories": categories,
+                "total": round(total_sum, 2),
+                "details": details
+            }
+
+    def get_cash_flow_statement(self) -> dict:
+        oid = _org_id(self._auth)
+        with get_session() as db:
+            cash_accounts = (
+                db.query(AccountRow)
+                .filter_by(organization_id=oid, is_active=True)
+                .filter(
+                    (AccountRow.code.startswith("10")) |
+                    (AccountRow.name.contains("Cash")) |
+                    (AccountRow.name.contains("Bank"))
+                )
+                .all()
+            )
+            cash_account_ids = {a.id for a in cash_accounts}
+            if not cash_account_ids:
+                return {
+                    "operating": 0.0,
+                    "investing": 0.0,
+                    "financing": 0.0,
+                    "net_change": 0.0,
+                    "ending_balance": 0.0
+                }
+            
+            entry_ids = (
+                db.query(JournalLineRow.entry_id)
+                .join(JournalEntryRow, JournalEntryRow.id == JournalLineRow.entry_id)
+                .filter(JournalEntryRow.organization_id == oid)
+                .filter(JournalLineRow.account_id.in_(cash_account_ids))
+                .distinct()
+                .all()
+            )
+            entry_ids = [e.entry_id for e in entry_ids]
+            
+            operating = 0.0
+            investing = 0.0
+            financing = 0.0
+            
+            for eid in entry_ids:
+                lines = db.query(JournalLineRow).filter_by(entry_id=eid).all()
+                cash_change = 0.0
+                other_accounts = []
+                for l in lines:
+                    if l.account_id in cash_account_ids:
+                        cash_change += (l.debit or 0.0) - (l.credit or 0.0)
+                    else:
+                        other_accounts.append(l.account_id)
+                
+                if cash_change == 0.0:
+                    continue
+                
+                category = "operating"
+                if other_accounts:
+                    others = db.query(AccountRow).filter(AccountRow.id.in_(other_accounts)).all()
+                    for o in others:
+                        if o.code.startswith("12") or o.type == "asset" and o.code != "1100":
+                            category = "investing"
+                            break
+                        elif o.code.startswith("3") or o.code.startswith("2") and o.code != "2100":
+                            category = "financing"
+                            break
+                
+                if category == "operating":
+                    operating += cash_change
+                elif category == "investing":
+                    investing += cash_change
+                elif category == "financing":
+                    financing += cash_change
+            
+            ending_balance = 0.0
+            from sqlalchemy import func
+            sums = (
+                db.query(
+                    func.sum(JournalLineRow.debit).label("debit"),
+                    func.sum(JournalLineRow.credit).label("credit")
+                )
+                .join(JournalEntryRow, JournalEntryRow.id == JournalLineRow.entry_id)
+                .filter(JournalEntryRow.organization_id == oid)
+                .filter(JournalLineRow.account_id.in_(cash_account_ids))
+                .first()
+            )
+            if sums:
+                ending_balance = (sums.debit or 0.0) - (sums.credit or 0.0)
+            
+            return {
+                "operating": round(operating, 2),
+                "investing": round(investing, 2),
+                "financing": round(financing, 2),
+                "net_change": round(operating + investing + financing, 2),
+                "ending_balance": round(ending_balance, 2)
+            }
 
     def add_bill(self, bill_number, vendor_name, amount,
                  due_date=None, notes="", created_by=None):
@@ -2976,16 +3545,23 @@ class AccountsService:
             db.refresh(row)
             return _bill(row)
 
-    def get_bills(self, status=None):
+    def get_bills(self, status=None, page: int | None = None, page_size: int | None = None):
         oid = _org_id(self._auth)
         with get_session() as db:
             q = db.query(BillRow).filter_by(organization_id=oid)
             if status:
                 q = q.filter_by(status=status)
-            return [
-                _bill(r)
-                for r in q.order_by(BillRow.created_at.desc()).all()
-            ]
+            q = q.order_by(BillRow.created_at.desc())
+            
+            if page is None and page_size is None:
+                return [_bill(r) for r in q.all()]
+            
+            p = clamp_page(page)
+            ps = clamp_page_size(page_size)
+            offset = (p - 1) * ps
+            total = q.count()
+            rows = q.offset(offset).limit(ps).all()
+            return Page(items=[_bill(r) for r in rows], total=total, page=p, page_size=ps)
 
     def pay_bill(self, bill_id):
         oid = _org_id(self._auth)
@@ -3049,19 +3625,27 @@ class AccountsService:
             db.refresh(row)
             return _btx(row)
 
-    def get_transactions(self, bank_account_id):
+    def get_transactions(self, bank_account_id, page: int | None = None, page_size: int | None = None):
         oid = _org_id(self._auth)
         with get_session() as db:
             ba = db.get(BankAccountRow, bank_account_id)
             if not ba or ba.organization_id != oid:
                 return []
-            return [
-                _btx(r)
-                for r in db.query(BankTransactionRow)
+            q = (
+                db.query(BankTransactionRow)
                 .filter_by(bank_account_id=bank_account_id)
                 .order_by(BankTransactionRow.date.desc())
-                .all()
-            ]
+            )
+            
+            if page is None and page_size is None:
+                return [_btx(r) for r in q.all()]
+            
+            p = clamp_page(page)
+            ps = clamp_page_size(page_size)
+            offset = (p - 1) * ps
+            total = q.count()
+            rows = q.offset(offset).limit(ps).all()
+            return Page(items=[_btx(r) for r in rows], total=total, page=p, page_size=ps)
 
     def reconcile(self, tx_id):
         oid = _org_id(self._auth)
@@ -3343,19 +3927,25 @@ class AccountsService:
             except Exception:
                 # Fail closed to GL-based computation if finance summary errors.
                 pass
-        accounts = self.get_accounts()
-        # get_account_balance is debit − credit. Revenue is credit-normal → negate;
-        # expense is debit-normal → use as-is.
-        revenue = sum(
-            -self.get_account_balance(a.id)
-            for a in accounts
-            if a.type == "revenue"
-        )
-        expenses = sum(
-            self.get_account_balance(a.id)
-            for a in accounts
-            if a.type == "expense"
-        )
+        oid = _org_id(self._auth)
+        with get_session() as db:
+            results = (
+                db.query(
+                    AccountRow.type,
+                    func.sum(JournalLineRow.debit),
+                    func.sum(JournalLineRow.credit),
+                )
+                .join(JournalLineRow, JournalLineRow.account_id == AccountRow.id)
+                .filter(AccountRow.organization_id == oid)
+                .group_by(AccountRow.type)
+                .all()
+            )
+            balances = {t: 0.0 for t in ("revenue", "expense", "asset", "liability", "equity")}
+            for r_type, db_deb, db_cred in results:
+                balances[r_type] = (db_deb or 0.0) - (db_cred or 0.0)
+                
+        revenue = -balances["revenue"]
+        expenses = balances["expense"]
         return {
             "revenue": round(revenue, 2),
             "expenses": round(expenses, 2),
@@ -3364,22 +3954,26 @@ class AccountsService:
         }
 
     def balance_sheet(self):
-        accounts = self.get_accounts()
-        assets = sum(
-            self.get_account_balance(a.id)
-            for a in accounts
-            if a.type == "asset"
-        )
-        liabilities = sum(
-            self.get_account_balance(a.id)
-            for a in accounts
-            if a.type == "liability"
-        )
-        equity = sum(
-            self.get_account_balance(a.id)
-            for a in accounts
-            if a.type == "equity"
-        )
+        oid = _org_id(self._auth)
+        with get_session() as db:
+            results = (
+                db.query(
+                    AccountRow.type,
+                    func.sum(JournalLineRow.debit),
+                    func.sum(JournalLineRow.credit),
+                )
+                .join(JournalLineRow, JournalLineRow.account_id == AccountRow.id)
+                .filter(AccountRow.organization_id == oid)
+                .group_by(AccountRow.type)
+                .all()
+            )
+            balances = {t: 0.0 for t in ("revenue", "expense", "asset", "liability", "equity")}
+            for r_type, db_deb, db_cred in results:
+                balances[r_type] = (db_deb or 0.0) - (db_cred or 0.0)
+                
+        assets = balances["asset"]
+        liabilities = balances["liability"]
+        equity = balances["equity"]
         return {
             "assets": round(assets, 2),
             "liabilities": round(liabilities, 2),
@@ -4573,3 +5167,103 @@ class ClaimRoutingService:
                 .filter_by(organization_id=oid)
                 .all()
             ]
+
+
+# ── CRM Service ───────────────────────────────────────────────────────────────
+
+@guarded_service("crm")
+class CRMService:
+    def __init__(self, auth: AuthService):
+        self._auth = auth
+
+    def get_customer_profile(self, contact_id: int) -> dict:
+        oid = _org_id(self._auth)
+        with get_session() as db:
+            from database.db import CrmContactRow, InvoiceRow, SaleRow, InvoiceLineRow
+            contact = db.query(CrmContactRow).filter_by(id=contact_id, organization_id=oid).first()
+            if not contact:
+                raise ValueError("Customer not found.")
+            
+            # Fetch invoice history
+            inv_rows = db.query(InvoiceRow).filter_by(customer_id=contact_id, organization_id=oid).all()
+            invoices = []
+            for row in inv_rows:
+                lines = db.query(InvoiceLineRow).filter_by(invoice_id=row.id).all()
+                inv_domain = _inv(row, lines)
+                invoices.append(inv_domain)
+            
+            # Fetch sales history
+            sale_rows = db.query(SaleRow).filter_by(customer_id=contact_id, organization_id=oid).all()
+            sales = [_sale(r) for r in sale_rows]
+            
+            # Calculate metrics
+            outstanding_balance = round(sum(
+                max(0.0, inv.total - inv.amount_paid)
+                for inv in invoices
+                if inv.status in ("Confirmed", "Partially Paid")
+            ), 2)
+            
+            ar_balance = outstanding_balance
+            
+            total_purchases = round(sum(s.total_revenue for s in sales), 2)
+            last_purchase_date = max(s.created_at for s in sales).isoformat() if sales else None
+            
+            # Payments history
+            from database.db import InvoicePaymentRow
+            inv_ids = [inv.id for inv in invoices]
+            payment_rows = []
+            if inv_ids:
+                payment_rows = db.query(InvoicePaymentRow).filter(InvoicePaymentRow.invoice_id.in_(inv_ids)).all()
+            
+            payments = [
+                {
+                    "id": p.id,
+                    "invoice_id": p.invoice_id,
+                    "amount": p.amount,
+                    "payment_method": p.payment_method,
+                    "reference": p.reference,
+                    "created_at": p.created_at.isoformat() if p.created_at else None
+                }
+                for p in payment_rows
+            ]
+
+            return {
+                "customer": {
+                    "id": contact.id,
+                    "name": contact.name,
+                    "company": contact.company,
+                    "email": contact.email,
+                    "phone": contact.phone,
+                    "created_at": contact.created_at.isoformat() if contact.created_at else None,
+                    "created_by": contact.created_by,
+                },
+                "sales_history": [
+                    {
+                        "id": s.id,
+                        "product_id": s.product_id,
+                        "product_name": s.product_name,
+                        "quantity": s.quantity,
+                        "unit_price": s.unit_price,
+                        "total_revenue": s.total_revenue,
+                        "created_at": s.created_at.isoformat() if s.created_at else None,
+                    }
+                    for s in sales
+                ],
+                "invoice_history": [
+                    {
+                        "id": inv.id,
+                        "invoice_number": inv.invoice_number,
+                        "status": inv.status,
+                        "total": inv.total,
+                        "amount_paid": inv.amount_paid,
+                        "due_date": inv.due_date.isoformat() if inv.due_date else None,
+                        "created_at": inv.created_at.isoformat() if inv.created_at else None,
+                    }
+                    for inv in invoices
+                ],
+                "payment_history": payments,
+                "outstanding_balance": outstanding_balance,
+                "ar_balance": ar_balance,
+                "total_purchases": total_purchases,
+                "last_purchase_date": last_purchase_date
+            }

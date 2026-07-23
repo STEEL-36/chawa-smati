@@ -1,8 +1,8 @@
 import { Box, BoxProps } from "@mui/material";
 import { Link as RouterLink } from "react-router-dom";
 
-/** Flet `ui/brand_mark.py` brand_logo — system wordmark at /assets/chawa_smati_logo.png */
-export const SYSTEM_LOGO_URL = "/assets/chawa_smati_logo.png";
+/** Official Tiba wordmark (transparent background). */
+export const SYSTEM_LOGO_URL = "/assets/tibaerp_logo.png";
 
 type BrandLogoProps = {
   width?: number;
@@ -17,7 +17,7 @@ export default function BrandLogo({
   width = 132,
   height = 36,
   link = true,
-  alt = "Chawa Smati",
+  alt = "Tiba",
   sx,
 }: BrandLogoProps) {
   const img = (

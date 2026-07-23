@@ -1,1 +1,1 @@
-"""Chawa Smati backend package."""
+"""TibaERP backend package."""

@@ -204,6 +204,9 @@ export default function CrmPage() {
                 ]}
                 rows={activities.slice(0, 8).map((a, i) => ({ ...a, id: (a as { id?: number }).id ?? i }))}
                 loading={isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { type?: string }).type ?? "").toLowerCase() || "other",
+                }}
               />
             </Stack>
           ),
@@ -234,6 +237,9 @@ export default function CrmPage() {
                   { id: "created_at", label: "Created" },
                 ]}
                 rows={contacts.map((c, i) => ({ ...c, id: (c as { id?: number }).id ?? i }))}
+                groupBy={{
+                  getKey: (r) => String((r as { company?: string }).company ?? "").trim() || "No company",
+                }}
               />
             </Stack>
           ),
@@ -371,6 +377,9 @@ export default function CrmPage() {
                   },
                 ]}
                 rows={filteredActs.map((a, i) => ({ ...a, id: (a as { id?: number }).id ?? i }))}
+                groupBy={{
+                  getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+                }}
               />
             </Stack>
           ),

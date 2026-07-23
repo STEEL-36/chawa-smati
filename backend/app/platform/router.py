@@ -12,11 +12,22 @@ from backend.app.platform.dependencies import (
     get_current_platform_auth,
     require_platform_roles,
 )
+from backend.app.platform.command_center import (
+    PlatformAnalyticsService,
+    PlatformBackupService,
+    PlatformBillingCommandService,
+    PlatformCommandDashboardService,
+    PlatformImpersonationCommandService,
+    PlatformPlanCommandService,
+    PlatformSecurityService,
+    PlatformSystemService,
+    PlatformTenantCommandService,
+    PlatformUserCommandService,
+)
 from backend.app.platform.services import (
     PlatformAuditService,
     PlatformAuthService,
     PlatformBillingService,
-    PlatformDashboardService,
     PlatformImpersonationService,
     PlatformPlanService,
     PlatformSupportService,
@@ -61,9 +72,37 @@ class PlanUpsertIn(BaseModel):
     max_users: int = 5
     max_storage_mb: int = 5120
     max_branches: int = 1
+    max_employees: int = 50
     max_reports: int = 10
     price_monthly: float = 0
     is_active: bool = True
+    enabled_modules: list[str] = Field(default_factory=list)
+
+
+class TenantCreateIn(BaseModel):
+    business_name: str
+    admin_email: str
+    admin_password: str = Field(min_length=8)
+    admin_name: str
+    plan_code: str = "starter"
+
+
+class TenantLockIn(BaseModel):
+    locked: bool
+
+
+class AdminPasswordIn(BaseModel):
+    new_password: str = Field(min_length=8)
+
+
+class ExtendSubscriptionIn(BaseModel):
+    days: int = 30
+
+
+class CreditIn(BaseModel):
+    subscription_id: int
+    amount: float
+    notes: str = ""
 
 
 class PaymentCreateIn(BaseModel):
@@ -139,7 +178,7 @@ def platform_me(auth: Annotated[PlatformAuth, Depends(get_current_platform_auth)
 def platform_dashboard(
     _auth: Annotated[PlatformAuth, Depends(get_current_platform_auth)],
 ):
-    return PlatformDashboardService().get_dashboard()
+    return PlatformCommandDashboardService().get_dashboard()
 
 
 @router.get("/tenants")
@@ -374,5 +413,231 @@ def platform_audit(
     _auth: Annotated[PlatformAuth, Depends(get_current_platform_auth)],
     limit: int = 100,
     action: str = "",
+    tenant_id: int | None = None,
+    from_date: str = "",
+    to_date: str = "",
 ):
-    return PlatformAuditService().list_logs(limit=limit, action=action)
+    if tenant_id:
+        return PlatformTenantCommandService().tenant_audit_trail(tenant_id, limit=limit)
+    logs = PlatformAuditService().list_logs(limit=limit, action=action)
+    return logs
+
+
+# ── Command Center: Tenants ───────────────────────────────────────────────────
+
+@router.post("/tenants")
+def create_tenant(
+    body: TenantCreateIn,
+    request: Request,
+    auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_support"))],
+):
+    try:
+        return PlatformTenantCommandService().create_tenant(
+            business_name=body.business_name,
+            admin_email=body.admin_email,
+            admin_password=body.admin_password,
+            admin_name=body.admin_name,
+            plan_code=body.plan_code,
+            platform_user_id=auth.user.id,
+            ip_address=_client_ip(request),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/tenants/{tenant_id}/lock")
+def lock_tenant(
+    tenant_id: int,
+    body: TenantLockIn,
+    request: Request,
+    auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_support"))],
+):
+    try:
+        return PlatformTenantCommandService().set_locked(
+            tenant_id, body.locked, platform_user_id=auth.user.id, ip_address=_client_ip(request)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/tenants/{tenant_id}/reset-admin-password")
+def reset_tenant_admin_password(
+    tenant_id: int,
+    body: AdminPasswordIn,
+    request: Request,
+    auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_support"))],
+):
+    try:
+        return PlatformTenantCommandService().reset_admin_password(
+            tenant_id, body.new_password, platform_user_id=auth.user.id, ip_address=_client_ip(request)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/tenants/{tenant_id}/audit")
+def tenant_audit_trail(
+    tenant_id: int,
+    _auth: Annotated[PlatformAuth, Depends(get_current_platform_auth)],
+    limit: int = 100,
+):
+    return PlatformTenantCommandService().tenant_audit_trail(tenant_id, limit=limit)
+
+
+# ── Command Center: Users ───────────────────────────────────────────────────
+
+@router.post("/users/{user_id}/enable")
+def enable_user(
+    user_id: int,
+    request: Request,
+    auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_support"))],
+):
+    try:
+        PlatformUserCommandService().enable_user(
+            user_id, platform_user_id=auth.user.id, ip_address=_client_ip(request)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"message": "User enabled"}
+
+
+@router.get("/users/{user_id}/login-history")
+def user_login_history(
+    user_id: int,
+    _auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_support"))],
+    limit: int = 50,
+):
+    return PlatformUserCommandService().login_history(user_id, limit=limit)
+
+
+# ── Command Center: Plans & modules ───────────────────────────────────────────
+
+@router.get("/modules")
+def module_catalog(_auth: Annotated[PlatformAuth, Depends(get_current_platform_auth)]):
+    return PlatformPlanCommandService().module_catalog()
+
+
+@router.delete("/plans/{plan_id}")
+def delete_plan(
+    plan_id: int,
+    request: Request,
+    auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_billing"))],
+):
+    try:
+        PlatformPlanCommandService().delete_plan(
+            plan_id, platform_user_id=auth.user.id, ip_address=_client_ip(request)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"message": "Plan deleted"}
+
+
+# ── Command Center: Billing ─────────────────────────────────────────────────
+
+@router.get("/billing/summary")
+def billing_summary(
+    _auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_billing"))],
+):
+    return PlatformBillingCommandService().revenue_summary()
+
+
+@router.post("/billing/subscriptions/{subscription_id}/extend")
+def extend_subscription(
+    subscription_id: int,
+    body: ExtendSubscriptionIn,
+    request: Request,
+    auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_billing"))],
+):
+    try:
+        return PlatformBillingCommandService().extend_subscription(
+            subscription_id, body.days, platform_user_id=auth.user.id, ip_address=_client_ip(request)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/billing/credits")
+def issue_credit(
+    body: CreditIn,
+    request: Request,
+    auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_billing"))],
+):
+    try:
+        return PlatformBillingCommandService().issue_credit(
+            subscription_id=body.subscription_id,
+            amount=body.amount,
+            notes=body.notes,
+            platform_user_id=auth.user.id,
+            ip_address=_client_ip(request),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ── Command Center: Security ──────────────────────────────────────────────────
+
+@router.get("/security")
+def security_overview(
+    _auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_support"))],
+):
+    return PlatformSecurityService().overview()
+
+
+@router.post("/security/users/{platform_user_id}/revoke-sessions")
+def revoke_platform_sessions(
+    platform_user_id: int,
+    request: Request,
+    auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner"))],
+):
+    count = PlatformSecurityService().revoke_platform_sessions(
+        platform_user_id, actor_id=auth.user.id, ip_address=_client_ip(request)
+    )
+    return {"message": "Sessions revoked", "count": count}
+
+
+# ── Command Center: Analytics ─────────────────────────────────────────────────
+
+@router.get("/analytics")
+def platform_analytics(
+    _auth: Annotated[PlatformAuth, Depends(get_current_platform_auth)],
+):
+    return PlatformAnalyticsService().get_analytics()
+
+
+# ── Command Center: Backups ───────────────────────────────────────────────────
+
+@router.get("/backups")
+def backup_status(
+    _auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner"))],
+):
+    svc = PlatformBackupService()
+    return {"status": svc.status(), "metadata": svc.list_metadata()}
+
+
+@router.post("/backups")
+def create_backup(
+    request: Request,
+    auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner"))],
+):
+    return PlatformBackupService().create_backup(
+        platform_user_id=auth.user.id, ip_address=_client_ip(request)
+    )
+
+
+# ── Command Center: System monitoring ─────────────────────────────────────────
+
+@router.get("/system")
+def system_monitor(
+    _auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner", "platform_support"))],
+):
+    return PlatformSystemService().monitor()
+
+
+# ── Command Center: Impersonation log ───────────────────────────────────────
+
+@router.get("/impersonation")
+def impersonation_sessions(
+    _auth: Annotated[PlatformAuth, Depends(require_platform_roles("platform_owner"))],
+    limit: int = 100,
+):
+    return PlatformImpersonationCommandService().list_sessions(limit=limit)

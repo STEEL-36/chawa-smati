@@ -444,6 +444,9 @@ export default function HrPage() {
               rows={employees}
               loading={empQ.isLoading}
               emptyMessage="No active employees"
+              groupBy={{
+                getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+              }}
             />
             </Stack>
           ),
@@ -489,6 +492,9 @@ export default function HrPage() {
                 ]}
                 rows={(contractsQ.data as Record<string, unknown>[]) ?? []}
                 loading={contractsQ.isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+                }}
               />
             </Stack>
           ),
@@ -560,6 +566,9 @@ export default function HrPage() {
                 ]}
                 rows={(attQ.data as Record<string, unknown>[]) ?? []}
                 loading={attQ.isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+                }}
               />
             </Stack>
           ),
@@ -615,6 +624,9 @@ export default function HrPage() {
                 ]}
                 rows={(leaveQ.data as Record<string, unknown>[]) ?? []}
                 loading={leaveQ.isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+                }}
               />
             </Stack>
           ),
@@ -715,6 +727,9 @@ export default function HrPage() {
                 ]}
                 rows={(jobsQ.data as Record<string, unknown>[]) ?? []}
                 loading={jobsQ.isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+                }}
               />
               {selectedJob && (
                 <Box>
@@ -746,6 +761,9 @@ export default function HrPage() {
                     ]}
                     rows={(applicantsQ.data as Record<string, unknown>[]) ?? []}
                     loading={applicantsQ.isLoading}
+                    groupBy={{
+                      getKey: (r) => String((r as { stage?: string }).stage ?? "").toLowerCase() || "unknown",
+                    }}
                   />
                 </Box>
               )}
@@ -785,6 +803,9 @@ export default function HrPage() {
                 ]}
                 rows={(appraisalsQ.data as Record<string, unknown>[]) ?? []}
                 loading={appraisalsQ.isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+                }}
               />
             </Stack>
           ),
@@ -843,6 +864,9 @@ export default function HrPage() {
                 ]}
                 rows={(claimsQ.data as Record<string, unknown>[]) ?? []}
                 loading={claimsQ.isLoading}
+                groupBy={{
+                  getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+                }}
               />
             </Stack>
           ),

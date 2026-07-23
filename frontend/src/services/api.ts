@@ -5,6 +5,7 @@ const API_BASE = import.meta.env.VITE_API_URL || "/api/v1";
 export const api = axios.create({
   baseURL: API_BASE,
   headers: { "Content-Type": "application/json" },
+  timeout: 15000,
 });
 
 api.interceptors.request.use((config) => {
@@ -21,7 +22,11 @@ api.interceptors.response.use(
       if (refresh && !error.config._retry) {
         error.config._retry = true;
         try {
-          const { data } = await axios.post(`${API_BASE}/auth/refresh`, { refresh_token: refresh });
+          const { data } = await axios.post(
+            `${API_BASE}/auth/refresh`,
+            { refresh_token: refresh },
+            { timeout: 15000 },
+          );
           localStorage.setItem("access_token", data.access_token);
           localStorage.setItem("refresh_token", data.refresh_token);
           error.config.headers.Authorization = `Bearer ${data.access_token}`;

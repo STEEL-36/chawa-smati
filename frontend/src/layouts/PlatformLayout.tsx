@@ -10,6 +10,11 @@ import ManageAccountsOutlinedIcon from "@mui/icons-material/ManageAccountsOutlin
 import CardMembershipOutlinedIcon from "@mui/icons-material/CardMembershipOutlined";
 import PaymentsOutlinedIcon from "@mui/icons-material/PaymentsOutlined";
 import SupportAgentOutlinedIcon from "@mui/icons-material/SupportAgentOutlined";
+import SecurityOutlinedIcon from "@mui/icons-material/SecurityOutlined";
+import AnalyticsOutlinedIcon from "@mui/icons-material/AnalyticsOutlined";
+import BackupOutlinedIcon from "@mui/icons-material/BackupOutlined";
+import MonitorHeartOutlinedIcon from "@mui/icons-material/MonitorHeartOutlined";
+import SwitchAccountOutlinedIcon from "@mui/icons-material/SwitchAccountOutlined";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import LogoutIcon from "@mui/icons-material/Logout";
 import { useState } from "react";
@@ -17,6 +22,7 @@ import { usePlatformAuthStore } from "@/store/platformAuthStore";
 import { SHELL_SIDEBAR_WIDTH, light, dark } from "@/theme";
 import { useThemeMode } from "@/contexts/ThemeContext";
 import BrandLogo from "@/components/BrandLogo";
+import PlatformErrorBoundary from "@/components/platform/PlatformErrorBoundary";
 
 const NAV = [
   { path: "/platform/dashboard", label: "Dashboard", icon: <DashboardOutlinedIcon fontSize="small" /> },
@@ -25,6 +31,11 @@ const NAV = [
   { path: "/platform/plans", label: "Plans", icon: <CardMembershipOutlinedIcon fontSize="small" /> },
   { path: "/platform/billing", label: "Billing", icon: <PaymentsOutlinedIcon fontSize="small" /> },
   { path: "/platform/support", label: "Support", icon: <SupportAgentOutlinedIcon fontSize="small" /> },
+  { path: "/platform/security", label: "Security", icon: <SecurityOutlinedIcon fontSize="small" /> },
+  { path: "/platform/analytics", label: "Analytics", icon: <AnalyticsOutlinedIcon fontSize="small" /> },
+  { path: "/platform/backups", label: "Backups", icon: <BackupOutlinedIcon fontSize="small" /> },
+  { path: "/platform/system", label: "System", icon: <MonitorHeartOutlinedIcon fontSize="small" /> },
+  { path: "/platform/impersonation", label: "Impersonation", icon: <SwitchAccountOutlinedIcon fontSize="small" /> },
   { path: "/platform/audit", label: "Audit", icon: <HistoryOutlinedIcon fontSize="small" /> },
 ];
 
@@ -63,7 +74,7 @@ export default function PlatformLayout() {
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
           {role.replace(/_/g, " ")}
         </Typography>
-        <Button size="small" startIcon={<LogoutIcon />} onClick={() => logout().then(() => navigate("/platform/login"))}>
+        <Button size="small" startIcon={<LogoutIcon />} onClick={() => logout().then(() => { window.location.href = "/platform/login"; })}>
           Sign out
         </Button>
       </Box>
@@ -84,7 +95,9 @@ export default function PlatformLayout() {
             <MenuIcon />
           </IconButton>
         )}
-        <Outlet />
+        <PlatformErrorBoundary>
+          <Outlet />
+        </PlatformErrorBoundary>
       </Box>
     </Box>
   );

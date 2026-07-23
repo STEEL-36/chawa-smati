@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from backend.app.api.helpers import api_call
-from backend.app.deps import get_inventory_service
+from backend.app.deps import get_inventory_service, get_transfer_token_service
 from services.services import InventoryService
+from services.transfer_token_service import TransferTokenService
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
 
@@ -20,12 +21,34 @@ class ProductIn(BaseModel):
     cost_price: float = Field(ge=0, default=0)
     stock: float = Field(ge=0, default=0)
     min_stock: float = Field(ge=0, default=0)
+    product_type: str = Field(default="storable")
 
 
 class TransferIn(BaseModel):
     to_organization_id: int
     lines: list[dict[str, Any]]
     note: str = ""
+
+
+class StockRequestIn(BaseModel):
+    lines: list[dict[str, Any]]
+    notes: str = ""
+    branch: str = ""
+    transfer_mode: str = "stock_transfer"
+
+
+class TokenValidateIn(BaseModel):
+    token: str
+
+
+class DispatchIn(BaseModel):
+    lines: list[dict[str, Any]]
+    transfer_mode: str | None = None
+
+
+class ReceiveIn(BaseModel):
+    lines: list[dict[str, Any]] | None = None
+    action: str = "accept"
 
 
 @router.get("/products")
@@ -36,14 +59,14 @@ def list_products(
     q: str = "",
 ):
     if q.strip():
-        return api_call(svc.search_products, q.strip())
+        return api_call(svc.search_products, q.strip(), page=page, page_size=page_size)
     return api_call(svc.get_page, page=page, page_size=page_size)
 
 
 @router.post("/products")
 def add_product(body: ProductIn, svc: Annotated[InventoryService, Depends(get_inventory_service)]):
     return api_call(
-        svc.add_product, body.name, body.price, body.cost_price, body.stock, body.min_stock
+        svc.add_product, body.name, body.price, body.cost_price, body.stock, body.min_stock, body.product_type
     )
 
 
@@ -53,7 +76,6 @@ def update_product(
     body: ProductIn,
     svc: Annotated[InventoryService, Depends(get_inventory_service)],
 ):
-    # Keyword args required — positional 5th param is stock, not min_stock (Flet parity).
     return api_call(
         svc.update_product,
         product_id,
@@ -62,6 +84,7 @@ def update_product(
         cost_price=body.cost_price,
         stock=body.stock,
         min_stock=body.min_stock,
+        product_type=body.product_type,
     )
 
 
@@ -71,7 +94,6 @@ def update_stock(
     svc: Annotated[InventoryService, Depends(get_inventory_service)],
     stock: float = Query(..., ge=0),
 ):
-    """Set absolute on-hand quantity (API contract: `stock` = target level, not delta)."""
     return api_call(svc.set_stock, product_id, stock)
 
 
@@ -81,58 +103,146 @@ def delete_product(product_id: int, svc: Annotated[InventoryService, Depends(get
     return {"message": "Deleted"}
 
 
-def _parse_transfer_lines(lines: list[dict[str, Any]]) -> list[tuple[int, int]]:
-    parsed: list[tuple[int, int]] = []
-    for line in lines:
-        pid = line.get("product_id", line.get("from_product_id"))
-        qty = line.get("quantity", line.get("qty"))
-        if pid is None or qty is None:
-            raise HTTPException(status_code=400, detail="Each line needs product_id and quantity")
-        parsed.append((int(pid), int(qty)))
-    return parsed
-
+# ── Transfer token system ─────────────────────────────────────────────────────
 
 @router.get("/transfers/capabilities")
-def transfer_capabilities(svc: Annotated[InventoryService, Depends(get_inventory_service)]):
-    return {
-        "can_request": svc.can_request_inter_workspace_inventory_transfer(),
-        "can_approve": svc.can_approve_inter_workspace_inventory_transfers(),
-        "can_view_history": svc.can_view_cross_workspace_transfer_history(),
-    }
+def transfer_capabilities(svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)]):
+    return svc.capabilities()
 
 
 @router.get("/transfers/destinations")
-def transfer_destinations(svc: Annotated[InventoryService, Depends(get_inventory_service)]):
-    return api_call(svc.list_transfer_destination_workspaces)
+def transfer_destinations():
+    """Removed — businesses must not browse other tenants."""
+    return []
+
+
+@router.post("/transfers/requests")
+def create_stock_request(
+    body: StockRequestIn,
+    svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
+):
+    return api_call(
+        svc.create_stock_request,
+        lines=body.lines,
+        notes=body.notes,
+        branch=body.branch,
+        transfer_mode=body.transfer_mode,
+    )
+
+
+@router.post("/transfers/requests/{request_id}/token")
+def generate_transfer_token(
+    request_id: int,
+    svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
+):
+    return api_call(svc.generate_token, request_id)
+
+
+@router.post("/transfers/token/validate")
+def validate_transfer_token(
+    body: TokenValidateIn,
+    svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
+):
+    return api_call(svc.validate_token, body.token)
+
+
+@router.post("/transfers/token/validate-receive")
+def validate_receive_token(
+    body: TokenValidateIn,
+    svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
+):
+    return api_call(svc.validate_receive_token, body.token)
+
+
+@router.post("/transfers/requests/{request_id}/dispatch")
+def dispatch_transfer(
+    request_id: int,
+    body: DispatchIn,
+    svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
+):
+    return api_call(
+        svc.dispatch_transfer,
+        request_id,
+        lines=body.lines,
+        transfer_mode=body.transfer_mode,
+    )
+
+
+@router.post("/transfers/requests/{request_id}/receive")
+def receive_transfer(
+    request_id: int,
+    body: ReceiveIn,
+    svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
+):
+    return api_call(
+        svc.receive_transfer,
+        request_id,
+        lines=body.lines,
+        action=body.action,
+    )
+
+
+@router.post("/transfers/requests/{request_id}/cancel")
+def cancel_token_request(
+    request_id: int,
+    svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
+):
+    return api_call(svc.cancel_request, request_id)
+
+
+@router.get("/transfers/reports")
+def transfer_reports(
+    svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
+    report_type: str = Query("all"),
+    limit: int = Query(100, ge=1, le=500),
+):
+    return api_call(svc.list_reports, report_type, limit)
+
+
+@router.get("/transfers/requests/{request_id}/audit")
+def transfer_audit(
+    request_id: int,
+    svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
+):
+    return api_call(svc.get_audit_trail, request_id)
 
 
 @router.get("/transfers/history")
 def transfer_history(
-    svc: Annotated[InventoryService, Depends(get_inventory_service)],
+    inv: Annotated[InventoryService, Depends(get_inventory_service)],
+    token_svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)],
     limit: int = Query(40, ge=1, le=200),
 ):
-    return api_call(svc.list_inventory_transfer_history, limit)
-
-
-@router.post("/transfers")
-def request_transfer(body: TransferIn, svc: Annotated[InventoryService, Depends(get_inventory_service)]):
-    lines = _parse_transfer_lines(body.lines)
-    return api_call(
-        svc.request_inventory_transfer_to_workspace,
-        body.to_organization_id,
-        lines,
-        note=body.note,
+    legacy = (
+        api_call(inv.list_inventory_transfer_history, limit)
+        if inv.can_view_cross_workspace_transfer_history()
+        else []
     )
+    modern = (
+        api_call(token_svc.list_reports, "completed", limit)
+        if token_svc.can_view_transfer_reports()
+        else []
+    )
+    return {"legacy": legacy, "token_transfers": modern}
 
 
 @router.get("/transfers/incoming")
-def incoming_transfers(svc: Annotated[InventoryService, Depends(get_inventory_service)]):
-    return api_call(svc.list_pending_incoming_inventory_transfers)
+def incoming_transfers(svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)]):
+    return api_call(svc.list_incoming)
 
 
 @router.get("/transfers/outgoing")
-def outgoing_transfers(svc: Annotated[InventoryService, Depends(get_inventory_service)]):
-    return api_call(svc.list_pending_outgoing_inventory_transfers)
+def outgoing_transfers(svc: Annotated[TransferTokenService, Depends(get_transfer_token_service)]):
+    return api_call(svc.list_outgoing)
+
+
+# Legacy workspace-picker transfer (disabled)
+@router.post("/transfers")
+def request_transfer(body: TransferIn, svc: Annotated[InventoryService, Depends(get_inventory_service)]):
+    raise HTTPException(
+        status_code=400,
+        detail="Direct workspace transfers are disabled. Use a transfer token from the receiving business.",
+    )
 
 
 @router.post("/transfers/{transfer_id}/approve")

@@ -73,7 +73,7 @@ export default function RegisterPage() {
               Create your workspace account
             </Typography>
             <Typography variant="body2" color="text.secondary" textAlign="center" sx={{ fontSize: 12 }}>
-              Set up secure access to Chawa Smati
+              Set up secure access to TibaERP
             </Typography>
           </Stack>
 

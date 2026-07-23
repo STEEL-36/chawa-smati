@@ -23,6 +23,8 @@ export const usePlatformAuthStore = create<PlatformAuthState>((set) => ({
         loading: false,
       });
     } catch {
+      localStorage.removeItem("platform_access_token");
+      localStorage.removeItem("platform_refresh_token");
       set({ user: null, role: "", loading: false });
     }
   },

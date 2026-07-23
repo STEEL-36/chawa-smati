@@ -1,97 +1,85 @@
-# Chawa Smati — Production Quick Start
+# Chawa Smati (BizTrack)
 
-Multi-tenant ERP: **FastAPI + React + PostgreSQL**. Flet reference UI preserved at `ui/`, `main.py`.
+Multi-tenant business ERP — inventory, sales, finance, HR, invoicing, and restaurant ordering. Built with **Python**, **Flet**, and **SQLAlchemy**.
 
-## 1. Install dependencies
+## Quick start (local)
 
 ```bash
 cd zenith_v5
 python -m venv .venv
 .venv\Scripts\activate          # Windows
-# source .venv/bin/activate     # Linux/macOS
-
-pip install -r requirements.txt -r backend/requirements.txt -r requirements-dev.txt
-cd frontend && npm install && cd ..
+# source .venv/bin/activate   # macOS/Linux
+pip install -r requirements.txt
+python main.py
 ```
 
-## 2. Configure environment
+Open **http://127.0.0.1:8080/** and register a workspace admin.
+
+## Configuration
+
+Copy the environment template — **never commit a real `.env` file**:
 
 ```bash
-copy .env.example .env          # Windows
-# cp .env.example .env          # Linux/macOS
+copy .env.example .env        # Windows
+# cp .env.example .env        # macOS/Linux
 ```
 
-Minimum for local dev:
+| Variable | Purpose |
+|----------|---------|
+| `DATABASE_URL` | PostgreSQL in production; omit for SQLite dev (`zenith.db`) |
+| `BIZTRACK_ENV` | Set `production` for prod hardening |
+| `DOWNLOAD_SIGNING_SECRET` | HMAC for private file downloads (required in prod) |
+| `QR_SIGNING_SECRET` | Signed restaurant table QR links |
+| `ZENITH_QR_BASE_URL` | Public HTTPS URL for QR codes |
 
-```env
-DATABASE_URL=sqlite:///zenith.db
-JWT_SECRET=change-me-local-dev-secret-min-32-chars
-CORS_ORIGINS=http://127.0.0.1:5173,http://localhost:5173
-```
+See [`.env.example`](.env.example) for the full list.
 
-For PostgreSQL production:
-
-```env
-BIZTRACK_ENV=production
-DATABASE_URL=postgresql+psycopg://biztrack:PASSWORD@localhost:5432/biztrack
-JWT_SECRET=strong-random-secret-min-32-chars
-POSTGRES_PASSWORD=strong-db-password
-```
-
-## 3. Run database migrations
-
-```bash
-python scripts/run_migrations.py
-```
-
-Optional seed (first admin workspace):
-
-```bash
-python scripts/seed_database.py
-# Default: admin@example.com / AdminPass1!
-```
-
-## 4. Start backend
-
-```bash
-python -m backend.run
-# API docs: http://127.0.0.1:8000/api/docs
-```
-
-## 5. Start frontend
-
-```bash
-cd frontend && npm run dev
-# UI: http://127.0.0.1:5173
-```
-
-## 6. Test
-
-```bash
-python -m pytest tests/ -q
-python scripts/verify_security.py
-python scripts/validate_system.py
-cd frontend && npm test
-```
-
-## Docker (production)
+## Production (Docker)
 
 ```bash
 copy .env.docker.example .env
-# Set POSTGRES_PASSWORD, JWT_SECRET, S3_SECRET_KEY
+# Edit POSTGRES_PASSWORD, S3_SECRET_KEY, ZENITH_QR_BASE_URL
 docker compose up -d --build
-# UI: http://localhost  |  API: http://localhost/api/docs
 ```
 
-## Flet reference (unchanged)
+Docs: [`docs/START_PRODUCT.md`](docs/START_PRODUCT.md), [`docs/PRODUCTION_RUNBOOK.md`](docs/PRODUCTION_RUNBOOK.md).
+
+## Security
 
 ```bash
-pip install -r requirements-legacy.txt
-python main.py   # http://127.0.0.1:8080
+python scripts/verify_security.py
+pytest tests/ -q
 ```
 
-## Documentation
+- [`docs/SECURITY.md`](docs/SECURITY.md)
+- [`docs/SECURITY_AUDIT_REPORT.md`](docs/SECURITY_AUDIT_REPORT.md)
+- [`docs/GITHUB_READINESS_REPORT.md`](docs/GITHUB_READINESS_REPORT.md)
 
-- [`migration/final_report.md`](migration/final_report.md)
-- [`migration/migration_status.md`](migration/migration_status.md)
-- [`deployment/aws/EC2_DEPLOYMENT.md`](deployment/aws/EC2_DEPLOYMENT.md)
+## Database
+
+| Environment | Engine | Default |
+|-------------|--------|---------|
+| Development | SQLite | `zenith.db` (local file, gitignored) |
+| Production | PostgreSQL | via `DATABASE_URL` |
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+## Security
+
+Report vulnerabilities per [SECURITY.md](SECURITY.md). Run checks before release:
+
+```bash
+python scripts/score_readiness.py
+python scripts/github_preflight.py
+python scripts/verify_security.py
+```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Deployment
+
+See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for production Docker and preflight steps.

@@ -3,7 +3,7 @@ import {
   Box, Button, Drawer, IconButton, List, ListItemButton, ListItemIcon,
   ListItemText, Typography, useMediaQuery, useTheme, MenuItem, Select,
   FormControl, BottomNavigation, BottomNavigationAction, Paper, Avatar,
-  Divider,
+  Divider, SelectChangeEvent, Theme,
 } from "@mui/material";
 import MenuIcon from "@mui/icons-material/Menu";
 import DashboardOutlinedIcon from "@mui/icons-material/DashboardOutlined";
@@ -95,7 +95,7 @@ export default function AppLayout() {
   const brandAccent = String(branding?.accent_color || "").trim() || theme.palette.primary.main;
   const userName = String((user as { full_name?: string })?.full_name || "User");
   const roleLabel = role
-    ? role.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+    ? role.replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase())
     : "User";
 
   const visibleNav = NAV.filter((item) => {
@@ -198,14 +198,14 @@ export default function AppLayout() {
             <Select
               value={organizationId ?? ""}
               displayEmpty
-              onChange={async (e) => {
+              onChange={async (e: SelectChangeEvent<unknown>) => {
                 await switchOrganization(Number(e.target.value));
                 await loadMe();
                 window.location.reload();
               }}
               sx={{ fontSize: 12, bgcolor: tokens.surface }}
             >
-              {organizations.map((o) => (
+              {organizations.map((o: { id: number; name: string }) => (
                 <MenuItem key={o.id} value={o.id} sx={{ fontSize: 13 }}>
                   {o.name}
                 </MenuItem>
@@ -235,7 +235,7 @@ export default function AppLayout() {
           />
         </ListItemButton>
         <ListItemButton
-          onClick={() => logout().then(() => navigate("/"))}
+          onClick={() => logout().then(() => { window.location.href = "/"; })}
           sx={{ borderRadius: "10px" }}
         >
           <ListItemIcon sx={{ minWidth: 36 }}>
@@ -267,7 +267,7 @@ export default function AppLayout() {
             top: 0,
             left: 0,
             right: 0,
-            zIndex: (t) => t.zIndex.appBar,
+            zIndex: (t: Theme) => t.zIndex.appBar,
             bgcolor: tokens.nav,
             borderBottom: `1px solid ${tokens.border}`,
             display: "flex",
@@ -283,7 +283,7 @@ export default function AppLayout() {
           <Typography sx={{ flex: 1, fontSize: 14, fontWeight: 600 }} noWrap>
             {userName.split(" ")[0]} · {brandName}
           </Typography>
-          <IconButton size="small" onClick={() => logout().then(() => navigate("/"))}>
+          <IconButton size="small" onClick={() => logout().then(() => { window.location.href = "/"; })}>
             <LogoutIcon fontSize="small" />
           </IconButton>
         </Box>
@@ -371,7 +371,7 @@ export default function AppLayout() {
             bottom: 0,
             left: 0,
             right: 0,
-            zIndex: (t) => t.zIndex.appBar,
+            zIndex: (t: Theme) => t.zIndex.appBar,
             borderTop: `1px solid ${tokens.border}`,
           }}
           elevation={0}
@@ -379,7 +379,7 @@ export default function AppLayout() {
           <BottomNavigation
             showLabels
             value={mobileIndex}
-            onChange={(_, idx) => {
+            onChange={(_: unknown, idx: number) => {
               const tab = mobileTabs[idx];
               if (tab.key === "more") setOpen(true);
               else navigate(tab.path);

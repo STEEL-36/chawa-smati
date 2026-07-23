@@ -225,6 +225,9 @@ export default function DocumentsPage() {
               rows={(myQ.data as Record<string, unknown>[]) ?? []}
               loading={myQ.isLoading}
               emptyMessage="No documents uploaded yet."
+              groupBy={{
+                getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+              }}
             />
           </Stack>
         ),
@@ -284,6 +287,9 @@ export default function DocumentsPage() {
               rows={(inboxQ.data as Record<string, unknown>[]) ?? []}
               loading={inboxQ.isLoading}
               emptyMessage="No documents in inbox."
+              groupBy={{
+                getKey: (r) => String((r as { status?: string }).status ?? "").toLowerCase() || "unknown",
+              }}
             />
           </Stack>
         ),
@@ -330,6 +336,9 @@ export default function DocumentsPage() {
           rows={(tplQ.data as Record<string, unknown>[]) ?? []}
           loading={tplQ.isLoading}
           emptyMessage="No letter templates yet."
+          groupBy={{
+            getKey: (r) => String((r as { department?: string }).department ?? "").trim() || "General",
+          }}
         />
       ),
     });

@@ -1,8 +1,13 @@
-import { useState } from "react";
-import { Button, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { useState, Fragment } from "react";
+import {
+  Button, MenuItem, Stack, TextField, Typography, TableContainer, Table,
+  TableHead, TableRow, TableCell, TableBody, Paper, TablePagination,
+  CircularProgress, Box
+} from "@mui/material";
+import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
+import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import PageHeader from "@/components/PageHeader";
-import DataTable from "@/components/DataTable";
 import { KpiGrid } from "@/components/KpiCard";
 import {
   deleteBusinessPreset,
@@ -42,6 +47,15 @@ export default function ReportsPage({ embedded = false }: ReportsPageProps) {
   const [page, setPage] = useState(1);
   const [presetName, setPresetName] = useState("");
   const [presetId, setPresetId] = useState("");
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({
+    activity: false,
+    transfer: false,
+    audit: false,
+  });
+
+  const toggleSection = (secId: string) => {
+    setCollapsedSections((prev) => ({ ...prev, [secId]: !prev[secId] }));
+  };
 
   const previewQ = useQuery({
     queryKey: ["reports", "business", module, range, dept, page],
@@ -82,6 +96,7 @@ export default function ReportsPage({ embedded = false }: ReportsPageProps) {
   const headers = p?.headers ?? [];
   const pageRows = (p?.page_rows ?? []).slice(1);
   const pending = p?.pending;
+  const stats = p?.stats as { activity?: number; transfers?: number; audits?: number; rows?: number } | undefined;
 
   return (
     <div>
@@ -212,26 +227,111 @@ export default function ReportsPage({ embedded = false }: ReportsPageProps) {
       </Stack>
 
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-        {p?.module_label ?? "Report"} · {p?.dept_label ?? ""} · {String(p?.stats?.rows ?? 0)} rows
-        {" · "}activity {String((p?.stats as { activity?: number } | undefined)?.activity ?? 0)}
-        {" / "}transfers {String((p?.stats as { transfers?: number } | undefined)?.transfers ?? 0)}
-        {" / "}audits {String((p?.stats as { audits?: number } | undefined)?.audits ?? 0)}
+        {p?.module_label ?? "Report"} · {p?.dept_label ?? ""} · {String(stats?.rows ?? 0)} rows
+        {" · "}activity {String(stats?.activity ?? 0)}
+        {" / "}transfers {String(stats?.transfers ?? 0)}
+        {" / "}audits {String(stats?.audits ?? 0)}
       </Typography>
 
-      <DataTable
-        columns={headers.map((h) => ({ id: h, label: h }))}
-        rows={pageRows.map((row, idx) => {
-          const obj: Record<string, unknown> = { id: idx };
-          headers.forEach((h, i) => { obj[h] = row[i]; });
-          return obj;
-        })}
-        loading={previewQ.isLoading}
-        emptyMessage="No records in selected report scope."
-        page={Math.max(0, page - 1)}
-        pageSize={25}
-        total={p?.total ?? 0}
-        onPageChange={(p0) => setPage(p0 + 1)}
-      />
+      {previewQ.isLoading ? (
+        <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
+          <CircularProgress />
+        </Box>
+      ) : (p?.total ?? 0) === 0 ? (
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", color: "text.secondary" }}>
+          No records in selected report scope.
+        </Paper>
+      ) : (
+        <Paper variant="outlined">
+          <TableContainer>
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  {headers.map((h) => (
+                    <TableCell key={h} sx={{ fontWeight: 700, textTransform: "capitalize", fontSize: 12 }}>
+                      {h.replace(/_/g, " ")}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {[
+                  { id: "activity", label: "Activity Logs", count: stats?.activity ?? 0 },
+                  { id: "transfer", label: "Inventory Transfers", count: stats?.transfers ?? 0 },
+                  { id: "audit", label: "Approval Audits", count: stats?.audits ?? 0 },
+                ]
+                  .filter((sec) => sec.count > 0 || pageRows.slice(1).some((r) => r[8] === sec.id))
+                  .map((sec) => {
+                    const mappedRows = pageRows.slice(1).map((row, idx) => {
+                      const obj: Record<string, unknown> = { id: idx };
+                      headers.forEach((h, i) => {
+                        obj[h] = row[i];
+                      });
+                      return obj;
+                    });
+                    const secRows = mappedRows.filter((r) => r.section === sec.id);
+                    const isCollapsed = collapsedSections[sec.id];
+                    const Icon = isCollapsed ? KeyboardArrowDownIcon : KeyboardArrowUpIcon;
+
+                    return (
+                      <Fragment key={`group-${sec.id}`}>
+                        <TableRow
+                          onClick={() => toggleSection(sec.id)}
+                          sx={{
+                            bgcolor: "action.hover",
+                            cursor: "pointer",
+                            "&:hover": { bgcolor: "action.selected" },
+                            userSelect: "none",
+                          }}
+                        >
+                          <TableCell colSpan={headers.length} sx={{ py: 1 }}>
+                            <Stack direction="row" alignItems="center" spacing={1}>
+                              <Icon fontSize="small" sx={{ color: "text.secondary" }} />
+                              <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1, fontSize: 13 }}>
+                                {sec.label} ({sec.count} total records)
+                              </Typography>
+                            </Stack>
+                          </TableCell>
+                        </TableRow>
+
+                        {!isCollapsed &&
+                          (secRows.length === 0 ? (
+                            <TableRow key={`empty-${sec.id}`}>
+                              <TableCell
+                                colSpan={headers.length}
+                                align="center"
+                                sx={{ py: 2, color: "text.secondary", fontStyle: "italic", fontSize: 12 }}
+                              >
+                                No records of this type on this page.
+                              </TableCell>
+                            </TableRow>
+                          ) : (
+                            secRows.map((row, idx) => (
+                              <TableRow key={`row-${sec.id}-${row.id ?? idx}`} hover>
+                                {headers.map((h) => (
+                                  <TableCell key={h} sx={{ fontSize: 12 }}>
+                                    {String(row[h] ?? "")}
+                                  </TableCell>
+                                ))}
+                              </TableRow>
+                            ))
+                          ))}
+                      </Fragment>
+                    );
+                  })}
+              </TableBody>
+            </Table>
+          </TableContainer>
+          <TablePagination
+            component="div"
+            count={p?.total ?? 0}
+            page={Math.max(0, page - 1)}
+            onPageChange={(_, p0) => setPage(p0 + 1)}
+            rowsPerPage={25}
+            rowsPerPageOptions={[25]}
+          />
+        </Paper>
+      )}
     </div>
   );
 }

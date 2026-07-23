@@ -19,7 +19,7 @@
 | DIFF-ACC-02 | Done | Interactive predictor fields on Accounts Reports |
 | DIFF-HR-01 | Done | Claim approve gated to admin/manager/accountant |
 | DIFF-DASH-01 | Done | Top KPIs match Flet semantics + finance snapshot |
-| DIFF-RPT-01 | Done | Business engine: module/range/dept, Word/PPT/Excel/CSV/JSON, presets, pending badges |
+| DIFF-RPT-01 | Partial | Extra families (hr/documents/executive) exposed; full Flet filter/export engine still thinner |
 
 ## P1 implemented
 
@@ -30,16 +30,17 @@
 | DIFF-INV-02 | Done — transfer product picker page 200 |
 | DIFF-INVCE-03/04 | Done — email/address/notes + line price/description |
 | DIFF-INVCE-05 | Done — auto PDF best-effort on confirm/paid |
-| DIFF-ACC-03 | Done — server resolve_dept_scope + UI auto-lock to own dept |
+| DIFF-ACC-03 | Partial — non-admin dept “All” hidden when scoped |
 | DIFF-HR-02/03 | Done — categories + receipt; recruitment `new` |
 | DIFF-DOC-01 | Done — Send-To from claim routing |
 | DIFF-REST-03 | Done as Flet skip (not auto-create) |
 | DIFF-REST-04 | Done — waiter no floor |
-| DIFF-CRM-02 | Done — contact_id, due/done, KPIs, Word/Excel/PPT exports, presets, view variants |
+| DIFF-CRM-02 | Partial — stage fix; contact_id/due/done/exports still thinner |
 | DIFF-DASH-02 | Done — Top products via `/dashboard/top-products` + pulse/quick links |
 | DIFF-NAV-02 | Done — while loading, `canAccess("dashboard")` only |
-| DIFF-RPT-02 | Done — Manager embeds full Business Reports panel |
+| DIFF-RPT-02 | Partial — family labels expanded |
 
-## Remaining (non-blocking / P3 only)
+## Remaining (non-blocking / deeper Flet surface)
 
-See `flet_parity/final_gap_report.md` — no open P0/P1/P2. Residuals are chrome, intentional extras, and documented nav preference.
+- Full settings_view report engine (Word/PPT/dept range filters)
+- CRM activity due/done + contact_id FK + rich exports

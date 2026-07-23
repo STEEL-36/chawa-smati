@@ -128,6 +128,7 @@ class ExpenseLimit:
 class Product:
     name: str; price: float; cost_price: float
     stock: int; min_stock: int
+    product_type: str = "storable"
     initial_stock: int = 0
     id: int = None
     created_at: datetime = field(default_factory=datetime.now)
@@ -147,6 +148,8 @@ class Product:
 class Sale:
     product_id: int; product_name: str
     quantity: int; unit_price: float; unit_cost: float
+    customer_id: Optional[int] = None
+    invoice_id: Optional[int] = None
     created_by: int = None
     id: int = None
     created_at: datetime = field(default_factory=datetime.now)
@@ -214,6 +217,8 @@ class Invoice:
     pdf_path: str = ""
     pdf_generated_at: Optional[datetime] = None
     lines: List[InvoiceLine] = field(default_factory=list)
+    customer_id: Optional[int] = None
+    amount_paid: float = 0.0
     created_by: int = None
     id: int = None
     created_at: datetime = field(default_factory=datetime.now)

@@ -14,6 +14,12 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 from database.db import init_db  # noqa: E402
 from services.job_service import JobService  # noqa: E402
 from utils.app_branding import APP_NAME  # noqa: E402

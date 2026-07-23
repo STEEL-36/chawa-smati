@@ -20,6 +20,13 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 _APP_ENV = (os.getenv("BIZTRACK_ENV") or os.getenv("APP_ENV") or "").strip().lower()
 _IS_PROD = _APP_ENV in {"prod", "production"}
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 _ENV_DB_URL = os.getenv("BIZTRACK_DATABASE_URL") or os.getenv("DATABASE_URL")
 
 if _ENV_DB_URL:
@@ -140,6 +147,7 @@ class ProductRow(Base):
     stock = Column(Integer, nullable=False, default=0)
     initial_stock = Column(Integer, nullable=False, default=0)
     min_stock = Column(Integer, nullable=False, default=0)
+    product_type = Column(String(50), nullable=False, default="storable", server_default="storable")
     created_at = Column(DateTime, default=datetime.now)
 
 
@@ -184,6 +192,86 @@ class InventoryTransferLineRow(Base):
     unit_cost_price = Column(Float, nullable=False, default=0.0)
 
 
+TRANSFER_TOKEN_STATUSES = (
+    "draft",
+    "requested",
+    "partially_fulfilled",
+    "dispatched",
+    "partially_received",
+    "received",
+    "cancelled",
+    "expired",
+)
+
+
+class InventoryTransferRequestRow(Base):
+    """Token-based inter-business stock request (receiver initiates)."""
+
+    __tablename__ = "inventory_transfer_requests"
+    __table_args__ = (
+        Index("ix_xfer_req_token", "token", unique=True),
+        Index("ix_xfer_req_requesting", "requesting_org_id"),
+        Index("ix_xfer_req_supplying", "supplying_org_id"),
+        Index("ix_xfer_req_status", "status"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    token = Column(String(32), nullable=True, unique=True)
+    requesting_org_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=False, index=True
+    )
+    supplying_org_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    branch = Column(String(120), default="")
+    status = Column(String(32), nullable=False, default="draft")
+    transfer_mode = Column(String(32), nullable=False, default="stock_transfer")
+    notes = Column(Text, default="")
+    expires_at = Column(DateTime, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    received_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    token_used_at = Column(DateTime, nullable=True)
+    legacy_transfer_id = Column(Integer, ForeignKey("inventory_transfers.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class InventoryTransferRequestItemRow(Base):
+    __tablename__ = "inventory_transfer_request_items"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    request_id = Column(
+        Integer,
+        ForeignKey("inventory_transfer_requests.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    product_name = Column(String(200), nullable=False)
+    requested_product_id = Column(Integer, nullable=True)
+    requested_quantity = Column(Integer, nullable=False, default=0)
+    dispatched_quantity = Column(Integer, nullable=False, default=0)
+    received_quantity = Column(Integer, nullable=False, default=0)
+    from_product_id = Column(Integer, nullable=True)
+    unit_price = Column(Float, nullable=False, default=0.0)
+    unit_cost_price = Column(Float, nullable=False, default=0.0)
+
+
+class InventoryTransferAuditRow(Base):
+    __tablename__ = "inventory_transfer_audit"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    request_id = Column(
+        Integer,
+        ForeignKey("inventory_transfer_requests.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    action = Column(String(64), nullable=False)
+    details = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+
+
 class SaleRow(Base):
     __tablename__ = "sales"
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -195,6 +283,8 @@ class SaleRow(Base):
     quantity = Column(Integer, nullable=False)
     unit_price = Column(Float, nullable=False)
     unit_cost = Column(Float, nullable=False)
+    customer_id = Column(Integer, ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True, index=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id", ondelete="SET NULL"), nullable=True, index=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.now)
 
@@ -253,6 +343,8 @@ class InvoiceRow(Base):
     notes = Column(String(1000), default="")
     pdf_path = Column(String(500), default="")
     pdf_generated_at = Column(DateTime, nullable=True)
+    customer_id = Column(Integer, ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True, index=True)
+    amount_paid = Column(Float, nullable=False, default=0.0, server_default="0.0")
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.now)
 
@@ -266,6 +358,29 @@ class InvoiceLineRow(Base):
     description = Column(String(500), default="")
     quantity = Column(Float, nullable=False)
     unit_price = Column(Float, nullable=False)
+
+
+class InvoicePaymentRow(Base):
+    __tablename__ = "invoice_payments"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount = Column(Float, nullable=False)
+    payment_method = Column(String(50), nullable=False, default="cash")
+    reference = Column(String(100), default="")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class InventoryMovementRow(Base):
+    __tablename__ = "inventory_movements"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=True, index=True
+    )
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+    quantity = Column(Float, nullable=False)
+    type = Column(String(50), nullable=False)
+    reference = Column(String(100), default="")
+    created_at = Column(DateTime, default=datetime.now)
 
 
 # ── Accounts Module ───────────────────────────────────────────────────────────
@@ -973,6 +1088,63 @@ event.listen(AuditLogRow, "before_update", _block_audit_log_mutation)
 event.listen(AuditLogRow, "before_delete", _block_audit_log_mutation)
 
 
+class CrmContactRow(Base):
+    __tablename__ = "crm_contacts"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    company = Column(String(200), default="")
+    email = Column(String(200), default="")
+    phone = Column(String(50), default="")
+    created_at = Column(DateTime, default=datetime.now)
+    created_by = Column(String(200), default="")
+
+class CrmOpportunityRow(Base):
+    __tablename__ = "crm_opportunities"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    title = Column(String(300), nullable=False)
+    contact_id = Column(Integer, ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True, index=True)
+    value = Column(Float, default=0.0)
+    stage = Column(String(50), default="new")
+    expected_close = Column(String(50), default="")
+    created_at = Column(DateTime, default=datetime.now)
+    created_by = Column(String(200), default="")
+
+class CrmActivityRow(Base):
+    __tablename__ = "crm_activities"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    opportunity_id = Column(Integer, ForeignKey("crm_opportunities.id", ondelete="CASCADE"), nullable=True, index=True)
+    type = Column(String(50), default="todo")
+    summary = Column(Text, nullable=False)
+    due_date = Column(String(50), default="")
+    status = Column(String(30), default="open")
+    created_at = Column(DateTime, default=datetime.now)
+    created_by = Column(String(200), default="")
+
+class CrmPresetRow(Base):
+    __tablename__ = "crm_presets"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    category = Column(String(100), default="overview")
+    range = Column(String(50), default="30d")
+    format = Column(String(30), default="excel")
+    created_at = Column(DateTime, default=datetime.now)
+    created_by = Column(String(200), default="")
+
+class CrmViewVariantRow(Base):
+    __tablename__ = "crm_view_variants"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    stage = Column(String(50), default="all")
+    activity = Column(String(50), default="all")
+    created_at = Column(DateTime, default=datetime.now)
+    created_by = Column(String(200), default="")
+
+
 _ENGINE_KWARGS: dict = {"echo": False}
 if DATABASE_URL.startswith("sqlite"):
     _ENGINE_KWARGS["connect_args"] = {"check_same_thread": False}
@@ -1030,6 +1202,7 @@ def init_db():
         normalize_claim_routing_roles,
         enforce_postgres_email_constraints,
         ensure_inventory_transfer_workflow_columns,
+        ensure_transfer_token_tables,
         ensure_product_initial_stock_column,
         ensure_invoice_discount_column,
         ensure_invoice_pdf_columns,
@@ -1051,6 +1224,7 @@ def init_db():
     normalize_claim_routing_roles()
     enforce_postgres_email_constraints()
     ensure_inventory_transfer_workflow_columns()
+    ensure_transfer_token_tables()
     ensure_product_initial_stock_column()
     ensure_invoice_discount_column()
     ensure_invoice_pdf_columns()

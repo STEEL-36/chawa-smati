@@ -32,8 +32,28 @@ def _client_ip(request: Request) -> str:
 
 
 def _check_rate(ip: str, *, limit: int) -> bool:
+    from utils.cache import _get_client
+    r = _get_client()
     now = time.time()
-    key = f"{ip}:{limit}"
+    key = f"rate_limit:{ip}:{limit}"
+    
+    if r:
+        try:
+            pipe = r.pipeline()
+            pipe.incr(key)
+            pipe.ttl(key)
+            hits_count, ttl = pipe.execute()
+            if hits_count == 1:
+                r.expire(key, _API_RATE_WINDOW)
+            elif ttl < 0:
+                r.expire(key, _API_RATE_WINDOW)
+            if hits_count > limit:
+                return False
+            return True
+        except Exception:
+            pass
+
+    # In-memory fallback
     with _local_lock:
         hits = [t for t in _local_hits[key] if now - t < _API_RATE_WINDOW]
         if len(hits) >= limit:
@@ -41,6 +61,11 @@ def _check_rate(ip: str, *, limit: int) -> bool:
             return False
         hits.append(now)
         _local_hits[key] = hits
+        
+        # Memory leak mitigation: prune dictionary when size exceeds threshold
+        if len(_local_hits) > 5000:
+            _local_hits.clear()
+                    
         return True
 
 

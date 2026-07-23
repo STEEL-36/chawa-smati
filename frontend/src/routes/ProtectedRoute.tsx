@@ -32,12 +32,14 @@ function moduleForPath(pathname: string): string | null {
 export default function ProtectedRoute() {
   const { user, loading, loadMe, canAccess, profile } = useAuthStore();
   const location = useLocation();
+  const hasToken = typeof window !== "undefined" && !!localStorage.getItem("access_token");
 
   useEffect(() => {
-    if (!user) loadMe();
+    if (!user && localStorage.getItem("access_token")) loadMe();
   }, [user, loadMe]);
 
-  if (loading) {
+  // Token present but session not loaded yet — avoid bounce-to-login flash / hang gap.
+  if (loading || (!user && hasToken)) {
     return (
       <Box sx={{ display: "grid", placeItems: "center", minHeight: "60vh" }}>
         <CircularProgress />

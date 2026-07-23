@@ -12,6 +12,7 @@ from services.services import (
     AuthService,
     ClaimRoutingService,
     CompanyLogoService,
+    CRMService,
     ExpenseLimitService,
     ExpenseService,
     FinanceService,
@@ -25,6 +26,7 @@ from services.services import (
 )
 from services.reporting import ReportingService
 from services.restaurant_service import RestaurantService
+from services.transfer_token_service import TransferTokenService
 
 
 def get_auth_service(auth: Annotated[AuthService, Depends(get_current_auth)]) -> AuthService:
@@ -33,6 +35,15 @@ def get_auth_service(auth: Annotated[AuthService, Depends(get_current_auth)]) ->
 
 def get_inventory_service(auth: Annotated[AuthService, Depends(require_module("inventory"))]) -> InventoryService:
     return InventoryService(auth)
+
+
+def get_transfer_token_service(
+    auth: Annotated[AuthService, Depends(require_module("inventory"))],
+) -> TransferTokenService:
+    inv = InventoryService(auth)
+    accounts = AccountsService(auth)
+    sales = SalesService(inv, auth, accounts=accounts)
+    return TransferTokenService(auth, inventory_service=inv, accounts_service=accounts, sales_service=sales)
 
 
 def get_inventory_lookup(auth: Annotated[AuthService, Depends(get_current_auth)]) -> InventoryService:
@@ -143,3 +154,7 @@ def get_restaurant_service(auth: Annotated[AuthService, Depends(require_module("
     sales = SalesService(inv, auth, accounts=accounts)
     invoices = InvoiceService(auth, accounts=accounts)
     return RestaurantService(auth, sales=sales, invoices=invoices, inventory=inv)
+
+
+def get_crm_service(auth: Annotated[AuthService, Depends(require_module("crm"))]) -> CRMService:
+    return CRMService(auth)

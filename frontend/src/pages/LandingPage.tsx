@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   Accordion,
   AccordionDetails,
@@ -6,7 +6,12 @@ import {
   Box,
   Button,
   Container,
-  Grid,
+  Drawer,
+  Grid2 as Grid,
+  IconButton,
+  List,
+  ListItemButton,
+  ListItemText,
   Stack,
   Typography,
   useMediaQuery,
@@ -19,12 +24,14 @@ import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
 import PointOfSaleIcon from "@mui/icons-material/PointOfSale";
 import AccountBalanceOutlinedIcon from "@mui/icons-material/AccountBalanceOutlined";
 import GroupsOutlinedIcon from "@mui/icons-material/GroupsOutlined";
+import MenuIcon from "@mui/icons-material/Menu";
+import CloseIcon from "@mui/icons-material/Close";
 import { Link as RouterLink } from "react-router-dom";
 import { brandOrange } from "@/theme";
 import BrandLogo from "@/components/BrandLogo";
 
 /** Marketing identity from ui/landing.py (copy only). */
-const LANDING_PRODUCT = "Chawa Smart ERP";
+const LANDING_PRODUCT = "TibaERP";
 const LANDING_TAGLINE = "Cloud ERP for finance, operations, and growth";
 const PRIMARY_CTA = "Start Free Trial";
 
@@ -70,16 +77,16 @@ const FEATURES = [
 const PLANS = [
   {
     name: "Starter",
-    price: "TZS 49 / month",
-    detail: "Single location, up to 5 users",
-    modules: "Sales · Inventory · Invoicing · POS",
+    price: "15 Days free access",
+    detail: "Full system access",
+    modules: "All modules",
     cta: PRIMARY_CTA,
   },
   {
     name: "Growth",
-    price: "TZS 149 / month",
-    detail: "Multi-branch, up to 25 users",
-    modules: "Finance · HR · CRM · Approvals",
+    price: "TZS 25,000 / month",
+    detail: "Full system access",
+    modules: "All modules",
     cta: PRIMARY_CTA,
   },
   {
@@ -109,7 +116,7 @@ const FAQ = [
     a: "Production deployments include scheduled database backups and recovery procedures. Your operational data is protected against accidental loss and hardware failure.",
   },
   {
-    q: "Does Chawa Smart ERP support multiple branches?",
+    q: "Does TibaERP support multiple branches?",
     a: "Yes. Manage inventory, sales, and financial reporting across branches and warehouses from one platform—with consolidated dashboards and branch-level drill-down.",
   },
   {
@@ -143,12 +150,12 @@ const PARTNERS = [
 
 const STORIES = [
   {
-    company: "Kilimanjaro Retail Group",
+    company: "Albertho Stationary",
     title: "Inventory accuracy rose from 81% to 98% in 90 days",
-    desc: "After consolidating 38 stores onto Chawa Smart ERP, stock variances dropped sharply and regional managers gained same-day visibility into sales and replenishment.",
+    desc: "After consolidating 38 stores onto TibaERP, stock variances dropped sharply and regional managers gained same-day visibility into sales and replenishment.",
   },
   {
-    company: "Nyanza Manufacturing",
+    company: "Msumari Hardware",
     title: "Month-end close shortened from 9 days to 3",
     desc: "Finance replaced parallel spreadsheets with one ledger, automated expense approvals, and executive dashboards—freeing the team for analysis instead of reconciliation.",
   },
@@ -192,7 +199,7 @@ function MetricCard({ value, label, hint }: { value: string; label: string; hint
   return (
     <Box
       sx={{
-        p: 2.25,
+        p: { xs: 1.25, sm: 1.75 },
         border: 1,
         borderColor: "divider",
         borderRadius: "16px",
@@ -203,95 +210,174 @@ function MetricCard({ value, label, hint }: { value: string; label: string; hint
         "&:hover": { transform: "translateY(-2px)", boxShadow: "0 8px 24px rgba(15,23,42,0.08)" },
       }}
     >
-      <Typography sx={{ fontWeight: 600, fontSize: 26, lineHeight: 1.2 }}>{value}</Typography>
-      <Typography sx={{ fontSize: 11, color: "text.secondary", mt: 0.5 }}>{label}</Typography>
+      <Typography sx={{ fontWeight: 600, fontSize: { xs: 16, sm: 20, md: 24 }, lineHeight: 1.2, wordBreak: "break-word" }}>
+        {value}
+      </Typography>
+      <Typography sx={{ fontSize: 11, color: "text.secondary", mt: 0.5, lineHeight: 1.2 }}>{label}</Typography>
       <Typography sx={{ fontSize: 11, color: "primary.main", fontWeight: 600, mt: 0.25 }}>{hint}</Typography>
     </Box>
   );
 }
 
-/** Flet `_device_mockup` — tablet + phone product preview. */
-function DeviceMockup({ compact }: { compact: boolean }) {
-  const tabletW = compact ? 320 : 480;
-  const phoneW = compact ? 120 : 150;
+const SUITE_SNAP: Record<SuiteKey, string> = {
+  pos: "/landing/hero_pos.png",
+  erp: "/landing/hero_erp.png",
+  ecom: "/landing/hero_ecom.png",
+};
+
+const FEATURE_SNAP: Record<string, string> = {
+  "Business Intelligence": "/landing/feature_reports.png",
+  "Inventory & Warehousing": "/landing/feature_inventory.png",
+  "Financial Documents": "/landing/feature_invoices.png",
+  "Point of Sale": "/landing/feature_pos.png",
+  "Accounting & Finance": "/landing/feature_accounting.png",
+  "HR & Administration": "/landing/feature_hr.png",
+};
+
+/** Product preview: desktop snap + real mobile app screenshot. */
+function DeviceMockup({
+  compact,
+  tabletSrc = "/landing/hero_erp.png",
+  phoneSrc = "/landing/hero_phone.png",
+}: {
+  compact: boolean;
+  tabletSrc?: string;
+  phoneSrc?: string;
+}) {
+  const tabletW = compact ? 320 : 520;
+  const tabletH = compact ? 210 : 300;
+  const phoneW = compact ? 118 : 142;
+  const phoneH = Math.round(phoneW * (19.5 / 9));
+  const liftShadow = "0 16px 48px rgba(15,23,42,0.18)";
+
   return (
-    <Box sx={{ position: "relative", width: tabletW + 20, height: compact ? 220 : 280, mx: "auto", mt: 1.5 }}>
+    <Box
+      sx={{
+        position: "relative",
+        width: tabletW + phoneW * 0.55,
+        mx: "auto",
+        mt: 1.5,
+        mb: 1,
+        height: Math.max(tabletH + 8, phoneH),
+      }}
+    >
       <Box
         sx={{
+          position: "absolute",
+          left: 0,
+          top: 0,
           width: tabletW,
-          height: compact ? 200 : 260,
-          bgcolor: "background.paper",
-          border: 1,
+          height: tabletH,
+          bgcolor: "#0F172A",
+          border: "1px solid",
           borderColor: "divider",
-          borderRadius: "16px",
-          p: 1.25,
-          boxShadow: "0 12px 40px rgba(15,23,42,0.12)",
+          borderRadius: "14px",
+          boxShadow: liftShadow,
+          overflow: "hidden",
         }}
       >
-        <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mb: 1 }}>
-          <Box sx={{ width: 40, height: 6, borderRadius: 1, bgcolor: "primary.main" }} />
-          <Typography sx={{ fontSize: 9, color: "text.secondary", fontWeight: 600 }}>Executive Dashboard</Typography>
-        </Stack>
-        <Box sx={{ bgcolor: "primary.main", opacity: 0.12, borderRadius: 1, height: 48, mb: 1 }} />
-        <Stack direction="row" spacing={0.75} sx={{ mb: 1 }}>
-          {[1, 2, 3].map((i) => (
-            <Box key={i} sx={{ flex: 1, height: 36, borderRadius: 1, bgcolor: "action.hover", border: 1, borderColor: "divider" }} />
-          ))}
-        </Stack>
-        <Box sx={{ height: compact ? 60 : 90, borderRadius: 1, bgcolor: "action.hover", border: 1, borderColor: "divider" }} />
+        <Box
+          component="img"
+          src={tabletSrc}
+          alt="TibaERP dashboard"
+          loading="eager"
+          sx={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            objectPosition: "top left",
+            display: "block",
+          }}
+        />
       </Box>
+
       <Box
         sx={{
           position: "absolute",
           right: 0,
           bottom: 0,
           width: phoneW,
-          height: compact ? 160 : 200,
-          bgcolor: "background.paper",
-          border: 1,
-          borderColor: "divider",
-          borderRadius: "18px",
-          p: 1,
-          boxShadow: "0 8px 28px rgba(15,23,42,0.14)",
+          height: phoneH,
+          bgcolor: "#0B1220",
+          border: "3px solid #1e293b",
+          borderRadius: `${Math.round(phoneW * 0.18)}px`,
+          boxShadow: liftShadow,
+          overflow: "hidden",
+          p: "3px",
+          boxSizing: "border-box",
         }}
       >
-        <Box sx={{ width: 40, height: 4, borderRadius: 2, bgcolor: "divider", mx: "auto", mb: 1 }} />
-        <Box sx={{ height: 14, borderRadius: 0.5, bgcolor: "primary.main", mb: 0.75, width: "70%" }} />
-        <Box sx={{ flex: 1, height: compact ? 80 : 110, borderRadius: 1, bgcolor: "action.hover", mb: 0.75 }} />
-        <Stack direction="row" spacing={0.5}>
-          <Box sx={{ flex: 1, height: 14, borderRadius: 0.5, bgcolor: "primary.main" }} />
-          <Box sx={{ flex: 1, height: 14, borderRadius: 0.5, bgcolor: "action.hover" }} />
-        </Stack>
+        <Box
+          sx={{
+            width: "100%",
+            height: "100%",
+            borderRadius: `${Math.round(phoneW * 0.14)}px`,
+            overflow: "hidden",
+            bgcolor: "#F8FAFC",
+          }}
+        >
+          <Box
+            component="img"
+            src={phoneSrc}
+            alt="TibaERP mobile dashboard"
+            loading="lazy"
+            sx={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              objectPosition: "top center",
+              display: "block",
+            }}
+          />
+        </Box>
       </Box>
     </Box>
   );
 }
 
-function FeaturePreview({ Icon }: { Icon: typeof QueryStatsOutlinedIcon }) {
+function FeaturePreview({ eyebrow }: { eyebrow: string }) {
+  const [imgError, setImgError] = useState(false);
+  const src = FEATURE_SNAP[eyebrow];
   return (
     <Box
       sx={{
-        height: 120,
+        height: 140,
         borderRadius: "12px",
-        bgcolor: "#EEF2F6",
-        p: 0.25,
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: "space-between",
-        mb: 1.25,
+        border: "1px solid",
+        borderColor: "divider",
         overflow: "hidden",
+        bgcolor: "#EEF2F6",
+        mb: 1.25,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        boxShadow: "0 1px 3px rgba(15,23,42,0.05)",
       }}
     >
-      <Stack direction="row" alignItems="center" sx={{ px: 1.5, pt: 1.5 }}>
-        <Box sx={{ width: 36, height: 6, borderRadius: 1, bgcolor: "primary.main" }} />
-        <Box sx={{ flex: 1 }} />
-        <Icon sx={{ fontSize: 16, color: "primary.main" }} />
-      </Stack>
-      <Stack direction="row" spacing={0.75} sx={{ px: 1.5, pb: 1.5 }}>
-        {[1, 2, 3].map((i) => (
-          <Box key={i} sx={{ width: 56, height: 28, borderRadius: 1, bgcolor: "background.paper" }} />
-        ))}
-      </Stack>
+      {src && !imgError ? (
+        <Box
+          component="img"
+          src={src}
+          alt={eyebrow}
+          loading="lazy"
+          onError={() => setImgError(true)}
+          sx={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            objectPosition: "top center",
+          }}
+        />
+      ) : (
+        <Box sx={{ p: 2, textAlign: "center" }}>
+          <Typography color="primary.main" sx={{ fontSize: 12, fontWeight: 700 }}>
+            {eyebrow}
+          </Typography>
+          <Typography color="text.secondary" sx={{ fontSize: 11, mt: 0.5 }}>
+            Interactive ERP Module Preview
+          </Typography>
+        </Box>
+      )}
     </Box>
   );
 }
@@ -300,6 +386,7 @@ function FeaturePreview({ Icon }: { Icon: typeof QueryStatsOutlinedIcon }) {
 export default function LandingPage() {
   const theme = useTheme();
   const compact = useMediaQuery(theme.breakpoints.down("md"));
+  const [mobileOpen, setMobileOpen] = useState(false);
   const featuresRef = useRef<HTMLDivElement>(null);
   const pricingRef = useRef<HTMLDivElement>(null);
   const partnersRef = useRef<HTMLDivElement>(null);
@@ -309,7 +396,16 @@ export default function LandingPage() {
   const [suiteKey, setSuiteKey] = useState<SuiteKey>("pos");
   const suite = SUITE_TABS[suiteKey];
 
-  const scrollTo = (ref: React.RefObject<HTMLDivElement | null>) => {
+  const navItems = [
+    ["Products", productsRef],
+    ["Partners", partnersRef],
+    ["Features", featuresRef],
+    ["Pricing", pricingRef],
+    ["Customer", customerRef],
+    ["Contact", contactRef],
+  ] as const;
+
+  const scrollTo = (ref: { readonly current: HTMLDivElement | null } | React.RefObject<HTMLDivElement | null>) => {
     ref.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
@@ -340,16 +436,7 @@ export default function LandingPage() {
           >
             <BrandLogo width={132} height={36} />
             <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
-              {(
-                [
-                  ["Products", productsRef],
-                  ["Partners", partnersRef],
-                  ["Features", featuresRef],
-                  ["Pricing", pricingRef],
-                  ["Customer", customerRef],
-                  ["Contact", contactRef],
-                ] as const
-              ).map(([label, ref]) => (
+              {navItems.map(([label, ref]) => (
                 <Button key={label} size="small" sx={{ color: "text.secondary", display: { xs: "none", md: "inline-flex" } }} onClick={() => scrollTo(ref)}>
                   {label}
                 </Button>
@@ -366,10 +453,53 @@ export default function LandingPage() {
               >
                 {PRIMARY_CTA}
               </Button>
+              <IconButton
+                color="inherit"
+                aria-label="open drawer"
+                edge="end"
+                onClick={() => setMobileOpen(!mobileOpen)}
+                sx={{ display: { md: "none" } }}
+              >
+                {mobileOpen ? <CloseIcon /> : <MenuIcon />}
+              </IconButton>
             </Stack>
           </Stack>
         </Container>
       </Box>
+
+      {/* Mobile Drawer */}
+      <Drawer
+        variant="temporary"
+        open={mobileOpen}
+        onClose={() => setMobileOpen(false)}
+        ModalProps={{ keepMounted: true }}
+        sx={{
+          display: { xs: "block", md: "none" },
+          "& .MuiDrawer-paper": { boxSizing: "border-box", width: 240 },
+        }}
+      >
+        <Box sx={{ p: 2 }}>
+          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+            <BrandLogo width={110} height={30} />
+            <IconButton onClick={() => setMobileOpen(false)}>
+              <CloseIcon />
+            </IconButton>
+          </Stack>
+          <List>
+            {navItems.map(([label, ref]) => (
+              <ListItemButton
+                key={label}
+                onClick={() => {
+                  setMobileOpen(false);
+                  scrollTo(ref);
+                }}
+              >
+                <ListItemText primary={label} />
+              </ListItemButton>
+            ))}
+          </List>
+        </Box>
+      </Drawer>
 
       {/* Hero — Flet centered narrative + device mockup + metrics */}
       <Box sx={{ py: sectionPy, px: sectionPx, bgcolor: "background.default" }}>
@@ -414,13 +544,13 @@ export default function LandingPage() {
               Sign In
             </Button>
 
-            <DeviceMockup compact={compact} />
+            <DeviceMockup compact={compact} tabletSrc="/landing/hero_erp.png" />
 
             {!compact && (
               <Grid container spacing={1.25} sx={{ mt: 1, maxWidth: 900 }}>
-                <Grid item xs={12} md={4}><MetricCard value="TZS 237M" label="Revenue Tracked" hint="+22% YoY" /></Grid>
-                <Grid item xs={12} md={4}><MetricCard value="98.2%" label="Inventory Accuracy" hint="All sites" /></Grid>
-                <Grid item xs={12} md={4}><MetricCard value="< 4 hrs" label="Month-End Close" hint="Finance" /></Grid>
+                <Grid size={{ xs: 12, md: 4 }}><MetricCard value="TZS 237M" label="Revenue Tracked" hint="+22% YoY" /></Grid>
+                <Grid size={{ xs: 12, md: 4 }}><MetricCard value="98.2%" label="Inventory Accuracy" hint="All sites" /></Grid>
+                <Grid size={{ xs: 12, md: 4 }}><MetricCard value="< 4 hrs" label="Month-End Close" hint="Finance" /></Grid>
               </Grid>
             )}
           </Stack>
@@ -435,7 +565,7 @@ export default function LandingPage() {
               Every Department. One Connected Platform.
             </Typography>
             <Typography color="text.secondary" sx={{ maxWidth: 720, fontSize: 13 }}>
-              Chawa Smart ERP links sales floors, warehouses, finance, HR, and leadership
+              TibaERP links sales floors, warehouses, finance, HR, and leadership
               in one centralized ecosystem—eliminating silos, manual handoffs, and delayed decisions.
             </Typography>
             <Stack direction="row" spacing={1} flexWrap="wrap" justifyContent="center" useFlexGap>
@@ -464,7 +594,7 @@ export default function LandingPage() {
           </Stack>
 
           <Grid container spacing={2} alignItems="stretch">
-            <Grid item xs={12} md={6}>
+            <Grid size={{ xs: 12, md: 6 }}>
               <Stack spacing={1.5} sx={{ height: "100%", justifyContent: "center", textAlign: { xs: "center", md: "left" } }}>
                 <Typography sx={{ fontWeight: 600, fontSize: { xs: 22, md: 28 }, lineHeight: 1.25 }}>
                   {suite.title}
@@ -484,57 +614,38 @@ export default function LandingPage() {
                 </Box>
               </Stack>
             </Grid>
-            <Grid item xs={12} md={6}>
+            <Grid size={{ xs: 12, md: 6 }}>
               <Box
                 sx={{
-                  height: { xs: 280, md: 300 },
+                  height: { xs: 260, md: 320 },
                   borderRadius: "16px",
-                  bgcolor: "background.paper",
+                  bgcolor: "#0F172A",
                   border: 1,
                   borderColor: "divider",
                   overflow: "hidden",
-                  display: "flex",
-                  flexDirection: { xs: "column", md: "row" },
+                  boxShadow: "0 12px 40px rgba(15,23,42,0.14)",
                 }}
               >
-                {!compact && (
-                  <Box sx={{ width: 120, bgcolor: "action.hover", p: 1.5, borderRight: 1, borderColor: "divider" }}>
-                    <Stack spacing={1.25}>
-                      {["Dashboard", "Sales & POS", "Inventory", "Finance"].map((item, i) => (
-                        <Typography
-                          key={item}
-                          sx={{ fontSize: 11, color: i === 0 ? "text.primary" : "text.secondary", fontWeight: i === 0 ? 600 : 400 }}
-                        >
-                          {item}
-                        </Typography>
-                      ))}
-                    </Stack>
-                  </Box>
-                )}
-                <Box sx={{ flex: 1, p: 1.75, display: "flex", flexDirection: "column", gap: 1.25, minWidth: 0 }}>
-                  <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{suite.label}</Typography>
-                  <Box
-                    sx={{
-                      height: 120,
-                      borderRadius: "12px",
-                      bgcolor: "#EEF2F6",
-                      border: 1,
-                      borderColor: "divider",
-                      display: "grid",
-                      placeItems: "center",
-                    }}
-                  >
-                    <Typography color="text.secondary" sx={{ fontSize: 12 }}>
-                      Product preview — {suite.label}
-                    </Typography>
-                  </Box>
-                  <Grid container spacing={1}>
-                    <Grid item xs={4}><MetricCard value={suite.m1[0]} label={suite.m1[1]} hint={suite.m1[2]} /></Grid>
-                    <Grid item xs={4}><MetricCard value={suite.m2[0]} label={suite.m2[1]} hint={suite.m2[2]} /></Grid>
-                    <Grid item xs={4}><MetricCard value={suite.m3[0]} label={suite.m3[1]} hint={suite.m3[2]} /></Grid>
-                  </Grid>
-                </Box>
+                <Box
+                  component="img"
+                  key={suiteKey}
+                  src={SUITE_SNAP[suiteKey]}
+                  alt={suite.label}
+                  loading="lazy"
+                  sx={{
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    objectPosition: "top left",
+                    display: "block",
+                  }}
+                />
               </Box>
+              <Grid container spacing={1} sx={{ mt: 1.25 }}>
+                <Grid size={4}><MetricCard value={suite.m1[0]} label={suite.m1[1]} hint={suite.m1[2]} /></Grid>
+                <Grid size={4}><MetricCard value={suite.m2[0]} label={suite.m2[1]} hint={suite.m2[2]} /></Grid>
+                <Grid size={4}><MetricCard value={suite.m3[0]} label={suite.m3[1]} hint={suite.m3[2]} /></Grid>
+              </Grid>
             </Grid>
           </Grid>
         </Container>
@@ -554,7 +665,7 @@ export default function LandingPage() {
           </Stack>
           <Grid container spacing={2}>
             {PARTNERS.map((p) => (
-              <Grid item xs={12} md={4} key={p.title}>
+              <Grid size={{ xs: 12, md: 4 }} key={p.title}>
                 <Box
                   sx={{
                     p: 2.5,
@@ -604,7 +715,7 @@ export default function LandingPage() {
           </Stack>
           <Grid container spacing={2}>
             {FEATURES.map((f) => (
-              <Grid item xs={12} md={4} key={f.title}>
+              <Grid size={{ xs: 12, md: 4 }} key={f.title}>
                 <Box
                   sx={{
                     p: 2,
@@ -618,7 +729,7 @@ export default function LandingPage() {
                     "&:hover": { transform: "translateY(-3px)", boxShadow: "0 10px 28px rgba(15,23,42,0.08)" },
                   }}
                 >
-                  <FeaturePreview Icon={f.icon} />
+                  <FeaturePreview eyebrow={f.eyebrow} />
                   <Typography sx={{ color: brandOrange, fontSize: 11, fontWeight: 600, mb: 1 }}>
                     {f.eyebrow}
                   </Typography>
@@ -658,7 +769,7 @@ export default function LandingPage() {
           </Stack>
           <Grid container spacing={2} justifyContent="center">
             {PLANS.map((p) => (
-              <Grid item xs={12} sm={4} key={p.name}>
+              <Grid size={{ xs: 12, sm: 4 }} key={p.name}>
                 <Box
                   sx={{
                     p: 3,
@@ -718,7 +829,7 @@ export default function LandingPage() {
           </Stack>
           <Grid container spacing={2}>
             {STORIES.map((s) => (
-              <Grid item xs={12} md={4} key={s.company}>
+              <Grid size={{ xs: 12, md: 4 }} key={s.company}>
                 <Box sx={{ p: 2.5, height: "100%", border: 1, borderColor: "divider", borderRadius: "16px", bgcolor: "background.paper" }}>
                   <Typography sx={{ color: brandOrange, fontSize: 11, fontWeight: 600, mb: 1 }}>{s.company}</Typography>
                   <Typography sx={{ fontWeight: 600, fontSize: 16, mb: 1 }}>{s.title}</Typography>
@@ -800,12 +911,12 @@ export default function LandingPage() {
           </Stack>
           <Grid container spacing={2} sx={{ mb: 3 }}>
             {[
-              { label: "Sales", value: "sales@chawasmati.com" },
-              { label: "Support", value: "support@chawasmati.com" },
-              { label: "Phone", value: "+255 700 000 000" },
+              { label: "Sales", value: "sales@tibaerp.com" },
+              { label: "Support", value: "support@tibaerp.com" },
+              { label: "Phone", value: "+255 760 483 435" },
               { label: "Office", value: "Dar es Salaam, Tanzania" },
             ].map((c) => (
-              <Grid item xs={12} sm={6} key={c.label}>
+              <Grid size={{ xs: 12, sm: 6 }} key={c.label}>
                 <Box sx={{ p: 2, border: 1, borderColor: "divider", borderRadius: "12px", textAlign: "left" }}>
                   <Typography sx={{ fontWeight: 600, fontSize: 14 }}>{c.label}</Typography>
                   <Typography color="text.secondary" sx={{ fontSize: 13 }}>{c.value}</Typography>
@@ -814,7 +925,7 @@ export default function LandingPage() {
             ))}
           </Grid>
           <Stack direction="row" spacing={1} justifyContent="center" flexWrap="wrap" useFlexGap>
-            <Button variant="outlined" href="mailto:sales@chawasmati.com" sx={{ borderRadius: "12px" }}>
+            <Button variant="outlined" href="mailto:sales@tibaerp.com" sx={{ borderRadius: "12px" }}>
               Email sales
             </Button>
             <Button component={RouterLink} to="/register" variant="contained" sx={{ borderRadius: "12px" }}>

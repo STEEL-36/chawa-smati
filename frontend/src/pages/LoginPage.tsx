@@ -77,7 +77,7 @@ export default function LoginPage() {
               Welcome back
             </Typography>
             <Typography variant="body2" color="text.secondary" textAlign="center">
-              Sign in to your Chawa Smati workspace
+              Sign in to your TibaERP workspace
             </Typography>
           </Stack>
 
@@ -143,11 +143,23 @@ export default function LoginPage() {
               Start Free Trial
             </Link>
           </Stack>
-          <Typography variant="caption" color="text.secondary" textAlign="center" display="block" sx={{ mt: 2 }}>
-            <Link component={RouterLink} to="/platform/login" underline="hover">
+
+          <Divider sx={{ my: 2 }} />
+
+          <Stack spacing={1} alignItems="center">
+            <Typography variant="body2" color="text.secondary" textAlign="center">
+              Software owner / platform operator?
+            </Typography>
+            <Button
+              component={RouterLink}
+              to="/platform/login"
+              variant="outlined"
+              size="small"
+              fullWidth
+            >
               Platform operator sign in
-            </Link>
-          </Typography>
+            </Button>
+          </Stack>
         </CardContent>
       </Card>
     </Box>

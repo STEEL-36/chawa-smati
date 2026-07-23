@@ -1,4 +1,4 @@
-"""FastAPI application entry — Chawa Smati SaaS API."""
+"""FastAPI application entry — TibaERP SaaS API."""
 
 from __future__ import annotations
 
@@ -39,6 +39,17 @@ def create_api_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
+        # Dev/LAN: allow private-network Vite origins when not using the proxy.
+        allow_origin_regex=(
+            None
+            if settings.environment in {"prod", "production"}
+            else r"https?://("
+            r"localhost|127\.0\.0\.1|"
+            r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+            r"192\.168\.\d{1,3}\.\d{1,3}|"
+            r"172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}"
+            r")(:\d+)?"
+        ),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -53,7 +64,7 @@ def create_api_app() -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "service": "chawa-smati-api"}
+        return {"status": "ok", "service": "tibaerp-api"}
 
     return app
 

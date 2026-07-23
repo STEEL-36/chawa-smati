@@ -118,8 +118,12 @@ def add_account(body: AccountIn, svc: Annotated[AccountsService, Depends(get_acc
 
 
 @router.get("/journals")
-def journals(svc: Annotated[AccountsService, Depends(get_accounts_service)]):
-    return api_call(svc.get_journal_entries)
+def journals(
+    svc: Annotated[AccountsService, Depends(get_accounts_service)],
+    page: int | None = Query(None, ge=1),
+    page_size: int | None = Query(None, ge=1, le=200),
+):
+    return api_call(svc.get_journal_entries, page=page, page_size=page_size)
 
 
 @router.post("/journals")
@@ -141,8 +145,13 @@ def post_journal(
 
 
 @router.get("/bills")
-def bills(svc: Annotated[AccountsService, Depends(get_accounts_service)], status: str | None = Query(None)):
-    return api_call(svc.get_bills, status)
+def bills(
+    svc: Annotated[AccountsService, Depends(get_accounts_service)],
+    status: str | None = Query(None),
+    page: int | None = Query(None, ge=1),
+    page_size: int | None = Query(None, ge=1, le=200),
+):
+    return api_call(svc.get_bills, status=status, page=page, page_size=page_size)
 
 
 @router.post("/bills")
@@ -180,8 +189,13 @@ def create_bank(body: BankAccountIn, svc: Annotated[AccountsService, Depends(get
 
 
 @router.get("/bank/{bank_id}/transactions")
-def bank_transactions(bank_id: int, svc: Annotated[AccountsService, Depends(get_accounts_service)]):
-    return api_call(svc.get_transactions, bank_id)
+def bank_transactions(
+    bank_id: int,
+    svc: Annotated[AccountsService, Depends(get_accounts_service)],
+    page: int | None = Query(None, ge=1),
+    page_size: int | None = Query(None, ge=1, le=200),
+):
+    return api_call(svc.get_transactions, bank_id, page=page, page_size=page_size)
 
 
 @router.post("/bank/{bank_id}/transactions")
@@ -598,3 +612,31 @@ def accounts_delete_expense_limit(
 ):
     api_call(svc.delete_limit, limit_id)
     return {"message": "Deleted"}
+
+
+@router.get("/trial-balance")
+def get_trial_balance(
+    svc: Annotated[AccountsService, Depends(get_accounts_service)],
+):
+    return api_call(svc.get_trial_balance)
+
+
+@router.get("/aging/receivable")
+def get_ar_aging(
+    svc: Annotated[AccountsService, Depends(get_accounts_service)],
+):
+    return api_call(svc.get_ar_aging)
+
+
+@router.get("/aging/payable")
+def get_ap_aging(
+    svc: Annotated[AccountsService, Depends(get_accounts_service)],
+):
+    return api_call(svc.get_ap_aging)
+
+
+@router.get("/cash-flow")
+def get_cash_flow_statement(
+    svc: Annotated[AccountsService, Depends(get_accounts_service)],
+):
+    return api_call(svc.get_cash_flow_statement)

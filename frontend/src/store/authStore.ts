@@ -58,6 +58,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         loading: false,
       });
     } catch {
+      localStorage.removeItem("access_token");
+      localStorage.removeItem("refresh_token");
       set({
         user: null, organizationId: null, organizations: [],
         profile: null, branding: null, role: "", allowedModules: [], loading: false,

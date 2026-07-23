@@ -3,6 +3,13 @@ import os
 import socket
 import asyncio
 from datetime import datetime, timedelta
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 import flet as ft  # type: ignore
 from database.db import init_db
 from utils.org_settings import get_org_setting, set_org_setting

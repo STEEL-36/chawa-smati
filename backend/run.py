@@ -10,6 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 import uvicorn
 
 from backend.app.main import create_api_app
@@ -19,7 +25,7 @@ def main() -> None:
     port = int(os.getenv("API_PORT", os.getenv("PORT", "8000")))
     host = os.getenv("HOST", "0.0.0.0")
     app = create_api_app()
-    print(f"Chawa Smati API: http://127.0.0.1:{port}/api/docs")
+    print(f"TibaERP API: http://127.0.0.1:{port}/api/docs")
     uvicorn.run(app, host=host, port=port, log_level="info")
 
 

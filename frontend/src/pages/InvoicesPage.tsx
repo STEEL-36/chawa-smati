@@ -29,6 +29,8 @@ const statusColor: Record<string, "default" | "success" | "warning" | "error" | 
   cancelled: "error",
 };
 
+const STATUS_GROUP_ORDER = ["draft", "confirmed", "paid", "cancelled"];
+
 type DraftLine = {
   id: string;
   product_id: number;
@@ -753,7 +755,11 @@ export default function InvoicesPage() {
           {
             id: "invoice_number",
             label: "Invoice #",
-            render: (r) => <Typography color="error.main" fontWeight={600}>{r.invoice_number}</Typography>,
+            render: (r) => (
+              <Typography color="error.main" fontWeight={600} variant="body2">
+                {r.invoice_number}
+              </Typography>
+            ),
           },
           { id: "customer_name", label: "Customer" },
           {
@@ -764,7 +770,13 @@ export default function InvoicesPage() {
           {
             id: "status",
             label: "Status",
-            render: (r) => <Chip size="small" label={r.status} color={statusColor[normStatus(r.status)] ?? "default"} />,
+            render: (r) => (
+              <Chip
+                size="small"
+                label={r.status}
+                color={statusColor[normStatus(r.status)] ?? "default"}
+              />
+            ),
           },
           {
             id: "total",
@@ -778,10 +790,18 @@ export default function InvoicesPage() {
             align: "right",
             render: (r) => (
               <Stack direction="row" spacing={0.5} justifyContent="flex-end">
-                <IconButton size="small" title="Download PDF" onClick={() => listPdfMut.mutate(r.id)}>
+                <IconButton
+                  size="small"
+                  title="Download PDF"
+                  onClick={() => listPdfMut.mutate(r.id)}
+                >
                   <PictureAsPdfIcon fontSize="small" />
                 </IconButton>
-                <IconButton size="small" title="Open" onClick={() => openDetail(r.id)}>
+                <IconButton
+                  size="small"
+                  title="Open"
+                  onClick={() => openDetail(r.id)}
+                >
                   <OpenInNewIcon fontSize="small" />
                 </IconButton>
               </Stack>
@@ -796,6 +816,11 @@ export default function InvoicesPage() {
         total={data?.total ?? 0}
         onPageChange={setPage}
         onPageSizeChange={(s) => { setPageSize(s); setPage(0); }}
+        emptyMessage="No invoices yet"
+        groupBy={{
+          getKey: (r) => normStatus(r.status) || "unknown",
+          order: STATUS_GROUP_ORDER,
+        }}
       />
     </div>
   );

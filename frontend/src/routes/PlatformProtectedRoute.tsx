@@ -6,12 +6,14 @@ import { usePlatformAuthStore } from "@/store/platformAuthStore";
 export default function PlatformProtectedRoute() {
   const { user, loading, loadMe } = usePlatformAuthStore();
   const location = useLocation();
+  const hasToken =
+    typeof window !== "undefined" && !!localStorage.getItem("platform_access_token");
 
   useEffect(() => {
-    if (!user) loadMe();
+    if (!user && localStorage.getItem("platform_access_token")) loadMe();
   }, [user, loadMe]);
 
-  if (loading) {
+  if (loading || (!user && hasToken)) {
     return (
       <Box sx={{ display: "grid", placeItems: "center", minHeight: "60vh" }}>
         <CircularProgress />

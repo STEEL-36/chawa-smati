@@ -1,8 +1,8 @@
 import { createTheme, PaletteMode, ThemeOptions } from "@mui/material/styles";
 
-/** Flet reference tokens from ui/theme.py + utils/app_branding.py — do not redesign. */
-export const brandBlue = "#2C3E9A";
-export const brandOrange = "#F16E22";
+/** Official Tiba palette from the system wordmark. */
+export const brandBlue = "#283E8C";
+export const brandOrange = "#F1732D";
 
 export const RADIUS_SM = 8;
 export const RADIUS_MD = 12;

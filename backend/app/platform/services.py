@@ -35,6 +35,7 @@ from database.db import (
     get_session,
 )
 from services.services import _pw_hash, _pw_verify, _u_from_row, _validate_email, _validate_password_rules
+from backend.app.platform.modules import modules_to_json, parse_enabled_modules
 from utils.upload_quota import get_usage_bytes
 
 try:
@@ -368,6 +369,7 @@ def _tenant_summary(org, tstat, sub, plan, usage) -> dict[str, Any]:
         "is_active": org.is_active,
         "created_at": org.created_at.isoformat() if org.created_at else None,
         "status": tstat.status if tstat else ("active" if org.is_active else "suspended"),
+        "is_locked": bool(getattr(tstat, "is_locked", False)) if tstat else False,
         "plan": {
             "id": plan.id,
             "code": plan.code,
@@ -564,18 +566,24 @@ class PlatformPlanService:
                 "max_users",
                 "max_storage_mb",
                 "max_branches",
+                "max_employees",
                 "max_reports",
                 "price_monthly",
                 "is_active",
             ):
                 if key in data:
                     setattr(row, key, data[key])
+            if "enabled_modules" in data:
+                mods = data["enabled_modules"]
+                if isinstance(mods, list):
+                    row.enabled_modules = modules_to_json(mods)
             db.commit()
             db.refresh(row)
             return _plan_out(row)
 
 
 def _plan_out(row: PlanRow) -> dict[str, Any]:
+    modules = parse_enabled_modules(getattr(row, "enabled_modules", None), plan_code=row.code)
     return {
         "id": row.id,
         "code": row.code,
@@ -583,9 +591,11 @@ def _plan_out(row: PlanRow) -> dict[str, Any]:
         "max_users": row.max_users,
         "max_storage_mb": row.max_storage_mb,
         "max_branches": row.max_branches,
+        "max_employees": getattr(row, "max_employees", 50),
         "max_reports": row.max_reports,
         "price_monthly": row.price_monthly,
         "is_active": row.is_active,
+        "enabled_modules": modules,
     }
 
 

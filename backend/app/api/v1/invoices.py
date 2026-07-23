@@ -17,7 +17,7 @@ router = APIRouter(prefix="/invoices", tags=["invoices"])
 
 
 class InvoiceCreateIn(BaseModel):
-    customer_name: str = Field(min_length=1)
+    customer_name: str = ""
     customer_email: str = ""
     customer_phone: str = ""
     customer_address: str = ""
@@ -25,6 +25,7 @@ class InvoiceCreateIn(BaseModel):
     notes: str = ""
     vat_percent: float | None = None
     discount_percent: float = Field(default=0, ge=0, le=100)
+    customer_id: int | None = None
 
 
 class InvoiceDraftSettingsIn(BaseModel):
@@ -75,6 +76,7 @@ def create_invoice(body: InvoiceCreateIn, svc: Annotated[InvoiceService, Depends
         "notes": body.notes,
         "due_date": body.due_date,
         "discount_percent": body.discount_percent,
+        "customer_id": body.customer_id,
     }
     if body.vat_percent is not None:
         kwargs["vat_percent"] = body.vat_percent
@@ -131,14 +133,27 @@ def remove_line(
     return api_call(svc.remove_line, invoice_id, line_id)
 
 
+class InvoicePaymentIn(BaseModel):
+    amount: float | None = None
+    payment_method: str = "cash"
+    reference: str = ""
+
+
 @router.post("/{invoice_id}/confirm")
 def confirm(invoice_id: int, svc: Annotated[InvoiceService, Depends(get_invoice_service)]):
     return api_call(svc.confirm, invoice_id)
 
 
 @router.post("/{invoice_id}/paid")
-def mark_paid(invoice_id: int, svc: Annotated[InvoiceService, Depends(get_invoice_service)]):
-    return api_call(svc.mark_paid, invoice_id)
+def mark_paid(
+    invoice_id: int,
+    svc: Annotated[InvoiceService, Depends(get_invoice_service)],
+    body: InvoicePaymentIn | None = None,
+):
+    amount = body.amount if body else None
+    payment_method = body.payment_method if body else "cash"
+    reference = body.reference if body else ""
+    return api_call(svc.receive_payment, invoice_id, amount, payment_method, reference)
 
 
 @router.post("/{invoice_id}/cancel")
@@ -165,7 +180,7 @@ def _invoice_pdf_kwargs(auth: AuthService) -> dict:
         (brand.get("legal_name") or "").strip()
         or (brand.get("brand_name") or "").strip()
         or biz
-        or "Chawa Smati"
+        or "TibaERP"
     )
     currency_code = ""
     cur = str(currency).strip()
