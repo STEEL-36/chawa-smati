@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node ./scripts/dev.mjs",
     "dev:force": "node ./scripts/dev.mjs --force",
-    "build": "npx typescript -b && npx vite build",
+    "build": "tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint .",
     "test": "vitest run",
