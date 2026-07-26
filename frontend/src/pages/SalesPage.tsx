@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  Alert, Box, Button, Divider, MenuItem, Stack, TextField, Typography,
+  Alert, Autocomplete, Box, Button, Divider, Stack, TextField, Typography,
 } from "@mui/material";
 import { Link as RouterLink } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -217,18 +217,21 @@ export default function SalesPage() {
         <Box sx={{ p: 2, border: 1, borderColor: "divider", borderRadius: 2, mb: 3 }}>
           <Typography fontWeight={700} sx={{ mb: 1 }}>Record a Sale</Typography>
           <Stack spacing={1.5}>
-            <TextField
-              select
-              label="Product"
-              value={productId}
-              onChange={(e) => onPickProduct(e.target.value)}
-              required
-              fullWidth
-            >
-              {products.map((p) => (
-                <MenuItem key={p.id} value={String(p.id)}>{p.name} — {formatMoney(p.price)}</MenuItem>
-              ))}
-            </TextField>
+            <Autocomplete
+              options={products}
+              getOptionLabel={(p) => `${p.name} — ${formatMoney(p.price)}`}
+              filterOptions={(opts, { inputValue }) => {
+                const q = inputValue.trim().toLowerCase();
+                if (!q) return opts;
+                return opts.filter((p) => p.name.toLowerCase().includes(q));
+              }}
+              value={selected ?? null}
+              onChange={(_e, value) => onPickProduct(value ? String(value.id) : "")}
+              isOptionEqualToValue={(a, b) => a.id === b.id}
+              renderInput={(params) => (
+                <TextField {...params} label="Product" required fullWidth />
+              )}
+            />
             {stockHint && <Typography variant="caption" color="text.secondary">{stockHint}</Typography>}
             <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
               <TextField label="Quantity" type="number" value={quantity} onChange={(e) => setQuantity(e.target.value)} sx={{ width: 140 }} />

@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import os
 
-APP_NAME = "Chawa Smati"
+APP_NAME = "TibaERP"
 APP_TAGLINE = "Workspace Operations Platform"
 APP_VERSION = "0.1.0"
-APP_LOGO = "/assets/chawa_smati_logo.png"
-APP_BRAND_BLUE = "#2C3E9A"
-APP_BRAND_ORANGE = "#F16E22"
+APP_LOGO = "/assets/tibaerp_logo.png"
+APP_BRAND_BLUE = "#283E8C"
+APP_BRAND_ORANGE = "#F1732D"
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -34,12 +34,12 @@ def default_branding() -> dict:
         "tagline": APP_TAGLINE,
         "logo_url": APP_LOGO,
         "accent_color": APP_BRAND_BLUE,
-        "invoice_address": (os.getenv("CHAWA_OFFICE_ADDRESS") or "Dar es Salaam, Tanzania").strip(),
-        "contact": (os.getenv("CHAWA_SUPPORT_PHONE") or "+255 758 000 000").strip(),
+        "invoice_address": (os.getenv("TIBAERP_OFFICE_ADDRESS") or os.getenv("CHAWA_OFFICE_ADDRESS") or "Dar es Salaam, Tanzania").strip(),
+        "contact": (os.getenv("TIBAERP_SUPPORT_PHONE") or os.getenv("CHAWA_SUPPORT_PHONE") or "+255 758 000 000").strip(),
         "tax_id": "",
-        "support_email": (os.getenv("CHAWA_SUPPORT_EMAIL") or "support@chawasmati.com").strip(),
-        "sales_email": (os.getenv("CHAWA_SALES_EMAIL") or "sales@chawasmati.com").strip(),
-        "footer_text": (os.getenv("CHAWA_OFFICE_HOURS") or "Mon–Fri, 8:00 AM – 6:00 PM EAT").strip(),
+        "support_email": (os.getenv("TIBAERP_SUPPORT_EMAIL") or os.getenv("CHAWA_SUPPORT_EMAIL") or "support@tibaerp.com").strip(),
+        "sales_email": (os.getenv("TIBAERP_SALES_EMAIL") or os.getenv("CHAWA_SALES_EMAIL") or "sales@tibaerp.com").strip(),
+        "footer_text": (os.getenv("TIBAERP_OFFICE_HOURS") or os.getenv("CHAWA_OFFICE_HOURS") or "Mon–Fri, 8:00 AM – 6:00 PM EAT").strip(),
     }
 
 
@@ -231,7 +231,7 @@ def org_branding_for_ui(org_id: int | None) -> dict:
     else:
         logo_ui = ""
 
-    if logo_ui in ("", APP_LOGO, "/assets/chawa_smati_logo.png"):
+    if logo_ui in ("", APP_LOGO, "/assets/tibaerp_logo.png", "/assets/chawa_smati_logo.png"):
         logo_ui = ""
 
     brand["logo_url"] = logo_ui

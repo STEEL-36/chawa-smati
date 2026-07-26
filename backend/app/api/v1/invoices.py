@@ -46,8 +46,10 @@ def list_invoices(
     svc: Annotated[InvoiceService, Depends(get_invoice_service)],
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=200),
+    q: str = "",
+    status: str = "",
 ):
-    return api_call(svc.get_page, page=page, page_size=page_size)
+    return api_call(svc.get_page, page=page, page_size=page_size, q=q, status=status)
 
 
 @router.get("/products")

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  Alert, Box, Button, Chip, Divider, MenuItem, Stack, TextField, Typography,
+  Alert, Autocomplete, Box, Button, Chip, Divider, MenuItem, Stack, TextField, Typography,
 } from "@mui/material";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
@@ -14,7 +14,7 @@ import {
   generateTransferToken, receiveTransfer, TransferRequest, updateProduct, updateProductPricing, updateStock,
   validateTransferToken, validateReceiveToken,
 } from "@/services/inventory";
-import { apiErrorMessage, formatDate } from "@/utils/format";
+import { apiErrorMessage, formatDate, formatMoney } from "@/utils/format";
 import { invalidateAfterInventory } from "@/utils/queryInvalidation";
 
 const xferCols = [
@@ -43,6 +43,19 @@ export default function InventoryPage() {
   const [form, setForm] = useState({ name: "", price: 0, cost_price: 0, stock: 0, min_stock: 5 });
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+
+  // Debounce typing so we don't hit the API on every keystroke
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const q = searchInput.trim();
+      setSearch(q);
+      setPage(0);
+      if (q) setCollapsedSections((prev) => (prev.products ? { ...prev, products: false } : prev));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchInput]);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({
     outgoing: false,
     transfers: false,
@@ -69,9 +82,15 @@ export default function InventoryPage() {
   const [receiveTokenPreview, setReceiveTokenPreview] = useState<TransferRequest | null>(null);
 
   const { data, isLoading, error: loadError } = useQuery({
-    queryKey: ["inventory", "products", page + 1, pageSize],
-    queryFn: () => fetchProducts(page + 1, pageSize),
+    queryKey: ["inventory", "products", page + 1, pageSize, search],
+    queryFn: () => fetchProducts(page + 1, pageSize, search),
   });
+  // Full catalog for type-to-search (same pattern as Sales Product field)
+  const catalogQ = useQuery({
+    queryKey: ["inventory", "products", "catalog-search"],
+    queryFn: () => fetchProducts(1, 200),
+  });
+  const catalog = catalogQ.data?.items ?? [];
   const outgoingQ = useQuery({ queryKey: ["inventory", "transfers", "out"], queryFn: fetchOutgoingTransfers });
   const historyQ = useQuery({ queryKey: ["inventory", "transfers", "history"], queryFn: () => fetchTransferHistory() });
   const reportsQ = useQuery({ queryKey: ["inventory", "transfers", "reports"], queryFn: () => fetchTransferReports("all", 50) });
@@ -504,9 +523,11 @@ export default function InventoryPage() {
         </>
       )}
 
-      <Stack direction="row" alignItems="center" spacing={1} sx={{ cursor: "pointer", mb: 1, mt: 2, userSelect: "none" }} onClick={() => toggleSection("products")}>
-        {collapsedSections.products ? <KeyboardArrowDownIcon sx={{ color: "text.secondary" }} /> : <KeyboardArrowUpIcon sx={{ color: "text.secondary" }} />}
-        <Typography variant="subtitle1" fontWeight={700}>All Products</Typography>
+      <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1, mt: 2 }} flexWrap="wrap">
+        <Stack direction="row" alignItems="center" spacing={1} sx={{ cursor: "pointer", userSelect: "none", flex: 1, minWidth: 180 }} onClick={() => toggleSection("products")}>
+          {collapsedSections.products ? <KeyboardArrowDownIcon sx={{ color: "text.secondary" }} /> : <KeyboardArrowUpIcon sx={{ color: "text.secondary" }} />}
+          <Typography variant="subtitle1" fontWeight={700}>All Products</Typography>
+        </Stack>
       </Stack>
       <Divider sx={{ mb: 2 }} />
       {(error || success) && (
@@ -516,6 +537,29 @@ export default function InventoryPage() {
         </Box>
       )}
       {!collapsedSections.products && (
+        <>
+          <Autocomplete
+            options={catalog}
+            getOptionLabel={(p) => `${p.name} — ${formatMoney(p.price)}`}
+            filterOptions={(opts, { inputValue }) => {
+              const q = inputValue.trim().toLowerCase();
+              if (!q) return opts;
+              return opts.filter((p) => p.name.toLowerCase().includes(q));
+            }}
+            inputValue={searchInput}
+            onInputChange={(_e, value, reason) => {
+              if (reason === "reset") return;
+              setSearchInput(value);
+            }}
+            onChange={(_e, value) => {
+              setSearchInput(value ? value.name : "");
+            }}
+            isOptionEqualToValue={(a, b) => a.id === b.id}
+            renderInput={(params) => (
+              <TextField {...params} label="Product" placeholder="Type to search by name…" fullWidth />
+            )}
+            sx={{ mb: 2, maxWidth: 560 }}
+          />
         <DataTable<Product>
           columns={[
             { id: "name", label: "Product" },
@@ -601,6 +645,7 @@ export default function InventoryPage() {
             order: ["low_stock", "in_stock"],
           }}
         />
+        </>
       )}
 
       {stockDlg != null && (

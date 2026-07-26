@@ -10,9 +10,11 @@ export function invalidateAfterSale(qc: QueryClient): void {
   void qc.invalidateQueries({ queryKey: ["manager"] });
 }
 
-/** After invoice create / edit / confirm / paid / cancel. */
+/** After invoice create / edit / confirm / paid / cancel (touches sales, stock, GL). */
 export function invalidateAfterInvoice(qc: QueryClient): void {
   void qc.invalidateQueries({ queryKey: ["invoices"] });
+  void qc.invalidateQueries({ queryKey: ["sales"] });
+  void qc.invalidateQueries({ queryKey: ["inventory"] });
   void qc.invalidateQueries({ queryKey: ["accounts"] });
   void qc.invalidateQueries({ queryKey: ["dashboard"] });
   void qc.invalidateQueries({ queryKey: ["reports"] });

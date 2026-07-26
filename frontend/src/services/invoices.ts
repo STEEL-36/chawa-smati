@@ -38,8 +38,10 @@ export interface InvoicePage {
   page_size: number;
 }
 
-export async function fetchInvoices(page = 1, pageSize = 25) {
-  const { data } = await api.get<InvoicePage>("/invoices", { params: { page, page_size: pageSize } });
+export async function fetchInvoices(page = 1, pageSize = 25, q = "", status = "") {
+  const { data } = await api.get<InvoicePage>("/invoices", {
+    params: { page, page_size: pageSize, q, status },
+  });
   return data;
 }
 

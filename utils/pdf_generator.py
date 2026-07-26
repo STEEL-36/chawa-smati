@@ -22,7 +22,7 @@ from reportlab.platypus import (
 )
 
 OUTPUT_DIR = "invoices"
-from utils.app_branding import APP_NAME, APP_VERSION, APP_BRAND_BLUE
+from utils.app_branding import APP_NAME, APP_VERSION, APP_BRAND_BLUE, APP_LOGO
 
 from utils.storage import resolve_stored_path
 INK = colors.HexColor("#1F2937")
@@ -74,11 +74,14 @@ def _resolve_logo(logo_path: str, max_w: float = 48 * mm, max_h: float = 16 * mm
             return RLImage(path, width=max_w, height=max_h, kind="proportional")
         except Exception:
             return None
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     candidates = [raw]
     if raw.startswith("/"):
         candidates.append(raw.lstrip("/"))
+        candidates.append(os.path.join(root, raw.lstrip("/").replace("/", os.sep)))
     if not os.path.isabs(raw):
         candidates.append(os.path.abspath(raw))
+        candidates.append(os.path.join(root, raw.replace("/", os.sep)))
     for path in candidates:
         resolved = resolve_stored_path(path)
         if resolved and os.path.isfile(resolved):
@@ -91,6 +94,22 @@ def _resolve_logo(logo_path: str, max_w: float = 48 * mm, max_h: float = 16 * mm
             return RLImage(path, width=max_w, height=max_h, kind="proportional")
         except Exception:
             continue
+    return None
+
+
+def _system_logo(max_w: float = 16 * mm, max_h: float = 5.5 * mm):
+    """Small product mark for invoice PDF footer."""
+    img = _resolve_logo(APP_LOGO, max_w=max_w, max_h=max_h)
+    if img:
+        return img
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for rel in ("assets/tibaerp_logo.png", "assets/chawa_smati_logo.png"):
+        path = os.path.join(root, rel.replace("/", os.sep))
+        if os.path.isfile(path):
+            try:
+                return RLImage(path, width=max_w, height=max_h, kind="proportional")
+            except Exception:
+                continue
     return None
 
 
@@ -441,15 +460,38 @@ def generate_pdf(
                     Paragraph(line, _style("nb", fontSize=9, textColor=MUTED, fontName="Helvetica", alignment=TA_LEFT))
                 )
 
-    # ── Footer ───────────────────────────────────────────────────────────
+    # ── Footer: small system logo + version ───────────────────────────────
     story.append(Spacer(1, 12 * mm))
     story.append(HRFlowable(width=W, thickness=0.5, color=TABLE_BORDER, spaceAfter=4))
-    story.append(
-        Paragraph(
-            f"{APP_NAME}  •  v{app_version}",
-            _style("ft", fontSize=7, textColor=MUTED, fontName="Helvetica", alignment=TA_LEFT),
-        )
+    sys_logo = _system_logo(max_w=16 * mm, max_h=5.5 * mm)
+    ver_para = Paragraph(
+        f"v{app_version}",
+        _style("ft", fontSize=7, textColor=MUTED, fontName="Helvetica", alignment=TA_LEFT),
     )
+    if sys_logo:
+        footer = Table(
+            [[sys_logo, ver_para]],
+            colWidths=[18 * mm, W - 18 * mm],
+        )
+        footer.setStyle(
+            TableStyle(
+                [
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ]
+            )
+        )
+        story.append(footer)
+    else:
+        story.append(
+            Paragraph(
+                f"{APP_NAME} — v{app_version}",
+                _style("ft", fontSize=7, textColor=MUTED, fontName="Helvetica", alignment=TA_LEFT),
+            )
+        )
 
     doc.build(story)
     return filepath

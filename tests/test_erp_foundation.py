@@ -211,6 +211,68 @@ class ERPFoundationTests(unittest.TestCase):
             journals = db.query(JournalEntryRow).filter_by(organization_id=org_id).all()
             self.assertTrue(len(journals) >= 2)
 
+    def test_phase_3b_invoice_cancel_reverses_erp(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+
+        from services.services import InvoiceService, InventoryService, AccountsService
+        inv_svc = InventoryService(auth)
+        acc_svc = AccountsService(auth)
+        invoice_svc = InvoiceService(auth, accounts=acc_svc)
+
+        with get_session() as db:
+            from database.db import AccountRow
+            existing = {a.code: a for a in db.query(AccountRow).filter_by(organization_id=org_id).all()}
+            for code, name, atype in [
+                ("1000", "Cash", "asset"),
+                ("1100", "AR", "asset"),
+                ("1200", "Inventory", "asset"),
+                ("4000", "Sales", "revenue"),
+                ("2100", "Tax", "liability"),
+                ("5000", "COGS", "expense"),
+            ]:
+                if code not in existing:
+                    db.add(AccountRow(organization_id=org_id, code=code, name=name, type=atype))
+            db.commit()
+
+        p_store = inv_svc.add_product("Cancel Widget", 10.0, 4.0, 10, 2, product_type="storable")
+        inv = invoice_svc.create_invoice(
+            customer_name="Cancel Customer",
+            customer_email="",
+            created_by=user_id,
+        )
+        invoice_svc.add_line(inv.id, p_store.id, p_store.name, 3.0, 10.0)
+        invoice_svc.confirm(inv.id)
+
+        cancelled = invoice_svc.cancel(inv.id)
+        self.assertEqual(cancelled.status, "Cancelled")
+
+        with get_session() as db:
+            from database.db import SaleRow, InventoryMovementRow, JournalEntryRow
+
+            prod = db.get(ProductRow, p_store.id)
+            self.assertEqual(prod.stock, 10)
+
+            sales = db.query(SaleRow).filter_by(organization_id=org_id, invoice_id=inv.id).all()
+            self.assertEqual(len(sales), 0)
+
+            returns = db.query(InventoryMovementRow).filter_by(
+                organization_id=org_id, product_id=p_store.id, type="RETURN"
+            ).all()
+            self.assertEqual(len(returns), 1)
+            self.assertEqual(returns[0].quantity, 3.0)
+
+            refs = {
+                j.reference
+                for j in db.query(JournalEntryRow).filter_by(organization_id=org_id).all()
+            }
+            self.assertIn(f"INV-AR-{inv.id}", refs)
+            self.assertIn(f"INV-AR-REV-{inv.id}", refs)
+            self.assertIn(f"INV-COGS-{inv.id}", refs)
+            self.assertIn(f"INV-COGS-REV-{inv.id}", refs)
+
     def test_phase_4_payment_workflow(self):
         org_id, user_id, email = _seed_org_and_user()
         auth = AuthService()

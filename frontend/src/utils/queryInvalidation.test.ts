@@ -23,11 +23,11 @@ describe("queryInvalidation", () => {
     expect(keys).toEqual(["sales", "inventory", "dashboard", "reports", "accounts", "manager"]);
   });
 
-  it("invalidateAfterInvoice hits invoices accounts dashboard reports", () => {
+  it("invalidateAfterInvoice hits invoices sales inventory accounts dashboard reports", () => {
     const qc = mockQc();
     invalidateAfterInvoice(qc as never);
     const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey[0]);
-    expect(keys).toEqual(["invoices", "accounts", "dashboard", "reports"]);
+    expect(keys).toEqual(["invoices", "sales", "inventory", "accounts", "dashboard", "reports"]);
   });
 
   it("invalidateAfterExpense hits expenses dashboard reports accounts", () => {

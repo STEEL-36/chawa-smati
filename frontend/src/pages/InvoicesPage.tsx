@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Alert, Box, Button, Chip, Divider, FormControlLabel, IconButton, MenuItem,
+  Alert, Autocomplete, Box, Button, Chip, Divider, FormControlLabel, IconButton, MenuItem,
   Paper, Stack, Switch, TextField, Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
@@ -84,6 +84,9 @@ export default function InvoicesPage() {
   const [view, setView] = useState<"list" | "detail">("list");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
+  const [listSearchInput, setListSearchInput] = useState("");
+  const [listSearch, setListSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [detailId, setDetailId] = useState<number | null>(null);
   const [invMsg, setInvMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -97,7 +100,6 @@ export default function InvoicesPage() {
   const [createVatPct, setCreateVatPct] = useState(String(workspaceVat));
   const [createDiscountPct, setCreateDiscountPct] = useState("0");
   const [draftLines, setDraftLines] = useState<DraftLine[]>([]);
-  const [catalogQ, setCatalogQ] = useState("");
   const [formProduct, setFormProduct] = useState("");
   const [formQty, setFormQty] = useState("1");
   const [formPrice, setFormPrice] = useState("");
@@ -114,12 +116,19 @@ export default function InvoicesPage() {
   const [draftVatOn, setDraftVatOn] = useState(workspaceVat > 0);
   const [draftVat, setDraftVat] = useState(String(workspaceVat));
   const [draftDiscount, setDraftDiscount] = useState("0");
-  const [detailSearch, setDetailSearch] = useState("");
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ["invoices", page + 1, pageSize],
-    queryFn: () => fetchInvoices(page + 1, pageSize),
+    queryKey: ["invoices", page + 1, pageSize, listSearch, statusFilter],
+    queryFn: () => fetchInvoices(page + 1, pageSize, listSearch, statusFilter === "all" ? "" : statusFilter),
   });
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setListSearch(listSearchInput.trim());
+      setPage(0);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [listSearchInput]);
 
   const detailQ = useQuery({
     queryKey: ["invoices", detailId],
@@ -128,12 +137,14 @@ export default function InvoicesPage() {
   });
 
   const productsQ = useQuery({
-    queryKey: ["invoices", "products", "invoice-catalog", catalogQ || detailSearch],
-    queryFn: () => fetchInvoiceProducts(1, 80, catalogQ || detailSearch),
+    queryKey: ["invoices", "products", "invoice-catalog"],
+    queryFn: () => fetchInvoiceProducts(1, 200),
   });
 
   const inv = detailQ.data;
   const products = (productsQ.data?.items ?? []) as Product[];
+  const formSelected = products.find((p) => String(p.id) === formProduct) ?? null;
+  const lineSelected = products.find((p) => String(p.id) === lineProduct) ?? null;
 
   useEffect(() => {
     if (inv) {
@@ -536,28 +547,24 @@ export default function InvoicesPage() {
               />
               {isDraft && (
                 <Stack spacing={1} sx={{ mt: 2 }}>
-                  <TextField
-                    label="Search catalog"
-                    size="small"
-                    value={detailSearch}
-                    onChange={(e) => setDetailSearch(e.target.value)}
-                    fullWidth
-                  />
-                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                    <TextField
-                      select
-                      label="Product"
-                      value={lineProduct}
-                      onChange={(e) => onPickDetailProduct(e.target.value)}
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="flex-start">
+                    <Autocomplete
+                      options={products}
+                      getOptionLabel={(p) => `${p.name} — ${formatMoney(p.price)}`}
+                      filterOptions={(opts, { inputValue }) => {
+                        const q = inputValue.trim().toLowerCase();
+                        if (!q) return opts;
+                        return opts.filter((p) => p.name.toLowerCase().includes(q));
+                      }}
+                      value={lineSelected}
+                      onChange={(_e, value) => onPickDetailProduct(value ? String(value.id) : "")}
+                      isOptionEqualToValue={(a, b) => a.id === b.id}
                       size="small"
-                      sx={{ flex: 2, minWidth: 160 }}
-                    >
-                      {products.map((p) => (
-                        <MenuItem key={p.id} value={String(p.id)}>
-                          {p.name} • {formatMoney(p.price)}
-                        </MenuItem>
-                      ))}
-                    </TextField>
+                      sx={{ flex: 2, minWidth: 220 }}
+                      renderInput={(params) => (
+                        <TextField {...params} label="Product" placeholder="Type to search by name…" />
+                      )}
+                    />
                     <TextField label="Qty" type="number" value={lineQty} onChange={(e) => setLineQty(e.target.value)} size="small" sx={{ width: 90 }} />
                     <TextField label="Unit price" type="number" value={linePrice} onChange={(e) => setLinePrice(e.target.value)} size="small" sx={{ width: 120 }} />
                     <TextField label="Description" value={lineDesc} onChange={(e) => setLineDesc(e.target.value)} size="small" sx={{ flex: 2, minWidth: 120 }} />
@@ -619,7 +626,7 @@ export default function InvoicesPage() {
           <Divider />
           <Stack direction="row" spacing={1} alignItems="baseline" flexWrap="wrap">
             <Typography fontWeight={600}>Line Items</Typography>
-            <Typography variant="caption" color="text.secondary">Search catalog, set qty/rate, then Add line</Typography>
+            <Typography variant="caption" color="text.secondary">Type a product name, set qty/rate, then Add line</Typography>
           </Stack>
 
           {draftLines.length > 0 && (
@@ -663,29 +670,22 @@ export default function InvoicesPage() {
 
           <Box sx={{ p: 1.5, bgcolor: "action.hover", borderRadius: 1, border: 1, borderColor: "divider" }}>
             <Stack spacing={1}>
-              <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-                <TextField
-                  label="Search catalog"
-                  size="small"
-                  value={catalogQ}
-                  onChange={(e) => setCatalogQ(e.target.value)}
-                  sx={{ minWidth: 180 }}
-                />
-                <TextField
-                  select
-                  label="Item / service"
-                  size="small"
-                  value={formProduct}
-                  onChange={(e) => onPickFormProduct(e.target.value)}
-                  sx={{ flex: 1, minWidth: 200 }}
-                >
-                  {products.map((p) => (
-                    <MenuItem key={p.id} value={String(p.id)}>
-                      {p.name} • {formatMoney(p.price)}
-                    </MenuItem>
-                  ))}
-                </TextField>
-              </Stack>
+              <Autocomplete
+                options={products}
+                getOptionLabel={(p) => `${p.name} — ${formatMoney(p.price)}`}
+                filterOptions={(opts, { inputValue }) => {
+                  const q = inputValue.trim().toLowerCase();
+                  if (!q) return opts;
+                  return opts.filter((p) => p.name.toLowerCase().includes(q));
+                }}
+                value={formSelected}
+                onChange={(_e, value) => onPickFormProduct(value ? String(value.id) : "")}
+                isOptionEqualToValue={(a, b) => a.id === b.id}
+                size="small"
+                renderInput={(params) => (
+                  <TextField {...params} label="Product" placeholder="Type to search by name…" fullWidth />
+                )}
+              />
               {formLineHint && <Typography variant="caption" color="text.secondary">{formLineHint}</Typography>}
               <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
                 <TextField label="Qty" type="number" size="small" value={formQty} onChange={(e) => setFormQty(e.target.value)} sx={{ width: 90 }} />
@@ -750,6 +750,44 @@ export default function InvoicesPage() {
       </Paper>
 
       <Typography fontWeight={700} sx={{ mb: 1 }}>All Invoices</Typography>
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mb: 2 }} alignItems={{ sm: "center" }}>
+        <TextField
+          label="Search"
+          size="small"
+          value={listSearchInput}
+          onChange={(e) => setListSearchInput(e.target.value)}
+          placeholder="Invoice # or customer name"
+          sx={{ minWidth: 260, flex: 1 }}
+        />
+        <TextField
+          select
+          label="Status"
+          size="small"
+          value={statusFilter}
+          onChange={(e) => { setStatusFilter(e.target.value); setPage(0); }}
+          sx={{ minWidth: 160 }}
+        >
+          <MenuItem value="all">All statuses</MenuItem>
+          <MenuItem value="draft">Draft</MenuItem>
+          <MenuItem value="confirmed">Confirmed</MenuItem>
+          <MenuItem value="partially paid">Partially Paid</MenuItem>
+          <MenuItem value="paid">Paid</MenuItem>
+          <MenuItem value="cancelled">Cancelled</MenuItem>
+        </TextField>
+        {(listSearch || statusFilter !== "all") && (
+          <Button
+            size="small"
+            onClick={() => {
+              setListSearchInput("");
+              setListSearch("");
+              setStatusFilter("all");
+              setPage(0);
+            }}
+          >
+            Clear
+          </Button>
+        )}
+      </Stack>
       <DataTable<Invoice>
         columns={[
           {

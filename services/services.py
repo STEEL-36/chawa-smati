@@ -2687,16 +2687,109 @@ class InvoiceService:
             return inv_domain
 
     def cancel(self, iid):
+        """Cancel invoice and reverse confirm side-effects (sales, stock, GL)."""
         oid = _org_id(self._auth)
+        uid = getattr(getattr(self._auth, "current_user", None), "id", None)
+        prev_status = None
+        total_cogs = 0.0
+        had_confirm_effects = False
+
         with get_session() as db:
             r = db.get(InvoiceRow, iid)
             if not r or r.organization_id != oid:
                 raise ValueError("Invoice not found.")
+            if r.status == "Cancelled":
+                raise ValueError("Invoice is already cancelled.")
             if r.status == "Paid":
                 raise ValueError("Cannot cancel paid invoice.")
+            if float(r.amount_paid or 0.0) > 0.01:
+                raise ValueError(
+                    "Cannot cancel an invoice with payments recorded. "
+                    "Reverse payments first, then cancel."
+                )
+            if r.status not in ("Draft", "Confirmed", "Partially Paid"):
+                raise ValueError(f"Cannot cancel invoice in status '{r.status}'.")
+
+            prev_status = r.status
+            had_confirm_effects = prev_status in ("Confirmed", "Partially Paid")
+
+            if had_confirm_effects:
+                from database.db import InventoryMovementRow, InvoicePaymentRow
+
+                lines = db.query(InvoiceLineRow).filter_by(invoice_id=iid).all()
+                sales = (
+                    db.query(SaleRow)
+                    .filter_by(organization_id=oid, invoice_id=iid)
+                    .all()
+                )
+                total_cogs = round(
+                    sum(float(s.quantity or 0) * float(s.unit_cost or 0) for s in sales),
+                    2,
+                )
+
+                # Restore stock for storable products and log return movements
+                for line in lines:
+                    prod = (
+                        db.query(ProductRow)
+                        .filter_by(id=line.product_id)
+                        .with_for_update()
+                        .first()
+                    )
+                    if not prod or prod.organization_id != oid:
+                        continue
+                    if getattr(prod, "product_type", "storable") != "storable":
+                        continue
+                    qty = float(line.quantity or 0)
+                    if qty <= 0:
+                        continue
+                    prod.stock = float(prod.stock or 0) + qty
+                    db.add(
+                        InventoryMovementRow(
+                            organization_id=oid,
+                            product_id=prod.id,
+                            quantity=qty,
+                            type="RETURN",
+                            reference=f"INV-CANCEL-{r.invoice_number or iid}",
+                        )
+                    )
+
+                # Remove linked sales so revenue reports no longer include them
+                for sale in sales:
+                    db.delete(sale)
+
+                # Clear any payment rows (should be empty given amount_paid check)
+                db.query(InvoicePaymentRow).filter_by(invoice_id=iid).delete()
+                r.amount_paid = 0.0
+
             r.status = "Cancelled"
             db.commit()
-            return self.get_by_id(iid)
+
+            audit_action(
+                self._auth,
+                "invoice.cancel",
+                resource_type="invoice",
+                resource_id=str(iid),
+            )
+
+        inv = self.get_by_id(iid)
+        if had_confirm_effects and self._acc:
+            ok = False
+            try:
+                ok = bool(
+                    self._acc.post_invoice_cancel_journals(
+                        inv, total_cogs, created_by=uid
+                    )
+                )
+            except ValueError:
+                ok = False
+            if not ok:
+                # Operational reverse already committed; keep Cancelled but surface GL failure.
+                raise ValueError(
+                    "Invoice cancelled and stock/sales reversed, but reversing "
+                    "journal entries could not be posted. Post INV-AR-REV / "
+                    f"INV-COGS-REV for invoice #{iid} manually."
+                )
+        return inv
 
     def delete(self, iid):
         oid = _org_id(self._auth)
@@ -2758,19 +2851,37 @@ class InvoiceService:
                 or 0
             )
 
-    def get_page(self, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE) -> Page:
+    def get_page(
+        self,
+        page: int = 1,
+        page_size: int = DEFAULT_PAGE_SIZE,
+        q: str = "",
+        status: str = "",
+    ) -> Page:
         oid = _org_id(self._auth)
         page = clamp_page(page)
         page_size = clamp_page_size(page_size)
         offset = (page - 1) * page_size
+        needle = (q or "").strip().lower()
+        status_f = (status or "").strip().lower()
         with get_session() as db:
-            q = (
+            query = (
                 db.query(InvoiceRow)
                 .filter_by(organization_id=oid)
-                .order_by(InvoiceRow.created_at.desc())
             )
-            total = q.count()
-            rows = q.offset(offset).limit(page_size).all()
+            if needle:
+                query = query.filter(
+                    or_(
+                        func.lower(InvoiceRow.invoice_number).contains(needle),
+                        func.lower(InvoiceRow.customer_name).contains(needle),
+                        func.lower(InvoiceRow.customer_email).contains(needle),
+                    )
+                )
+            if status_f and status_f != "all":
+                query = query.filter(func.lower(InvoiceRow.status) == status_f)
+            query = query.order_by(InvoiceRow.created_at.desc())
+            total = query.count()
+            rows = query.offset(offset).limit(page_size).all()
             ids = [r.id for r in rows]
             subtotals: dict[int, float] = {}
             if ids:
@@ -3227,6 +3338,99 @@ class AccountsService:
             self.create_journal_entry(ref, jd, desc, lines_data, created_by=created_by)
         except ValueError:
             return False
+        return True
+
+    def post_invoice_cancel_journals(self, inv, total_cogs=0.0, created_by=None) -> bool:
+        """Reverse AR/revenue/VAT and COGS journals posted on confirm."""
+        if not inv or not getattr(inv, "id", None):
+            return False
+        oid = _org_id(self._auth)
+        jd = date.today()
+        inv_num = getattr(inv, "invoice_number", inv.id)
+
+        ar_ref = f"INV-AR-{inv.id}"
+        ar_rev_ref = f"INV-AR-REV-{inv.id}"
+        with get_session() as db:
+            ar_entry = (
+                db.query(JournalEntryRow)
+                .filter_by(organization_id=oid, reference=ar_ref)
+                .first()
+            )
+            already_ar_rev = (
+                db.query(JournalEntryRow)
+                .filter_by(organization_id=oid, reference=ar_rev_ref)
+                .first()
+            )
+            ar_lines = []
+            if ar_entry and not already_ar_rev:
+                ar_lines = (
+                    db.query(JournalLineRow).filter_by(entry_id=ar_entry.id).all()
+                )
+
+        if ar_lines:
+            lines_data = [
+                {
+                    "account_id": ln.account_id,
+                    "label": f"Reversal: {ln.label or ''}".strip(),
+                    "debit": float(ln.credit or 0),
+                    "credit": float(ln.debit or 0),
+                }
+                for ln in ar_lines
+            ]
+            try:
+                self.create_journal_entry(
+                    ar_rev_ref,
+                    jd,
+                    f"Cancel invoice AR {inv_num}",
+                    lines_data,
+                    created_by=created_by,
+                )
+            except ValueError:
+                return False
+
+        cogs = round(float(total_cogs or 0), 2)
+        if cogs > 0:
+            cogs_ref_orig = f"INV-COGS-{inv.id}"
+            cogs_rev = f"INV-COGS-REV-{inv.id}"
+            with get_session() as db:
+                already = (
+                    db.query(JournalEntryRow)
+                    .filter_by(organization_id=oid, reference=cogs_rev)
+                    .first()
+                )
+                had_orig = (
+                    db.query(JournalEntryRow)
+                    .filter_by(organization_id=oid, reference=cogs_ref_orig)
+                    .first()
+                )
+            if not already and had_orig:
+                code_map = self._account_ids_by_code(("5000", "1200"))
+                if not code_map:
+                    return False
+                lines_data = [
+                    {
+                        "account_id": code_map["1200"],
+                        "label": "Inventory restored",
+                        "debit": cogs,
+                        "credit": 0.0,
+                    },
+                    {
+                        "account_id": code_map["5000"],
+                        "label": "COGS reversal",
+                        "debit": 0.0,
+                        "credit": cogs,
+                    },
+                ]
+                try:
+                    self.create_journal_entry(
+                        cogs_rev,
+                        jd,
+                        f"Cancel invoice COGS {inv_num}",
+                        lines_data,
+                        created_by=created_by,
+                    )
+                except ValueError:
+                    return False
         return True
 
     def post_payment_journal(self, inv, amount, payment_method="cash", reference="", created_by=None) -> bool:
