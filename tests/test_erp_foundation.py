@@ -656,7 +656,71 @@ class ERPFoundationTests(unittest.TestCase):
         self.assertEqual(summ["revenue"], 170.0)
         self.assertEqual(summ["gross_profit"], 102.0)
 
-    def test_phase_10_scalability_safety(self):
+    def test_phase_9b_financial_report_intervals(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+
+        from services.services import InventoryService, SalesService, ExpenseService, ExpenseLimitService, FinanceService
+
+        inv_svc = InventoryService(auth)
+        sales_svc = SalesService(inv_svc, auth)
+        exp_svc = ExpenseService(ExpenseLimitService(auth), auth)
+        finance_svc = FinanceService(sales_svc, exp_svc)
+
+        p = inv_svc.add_product("Report SKU", 20.0, 8.0, 50, 2, product_type="storable")
+        sales_svc.create_sale(p.id, 2)  # revenue 40, profit 24
+        exp_svc.add_expense("Office supplies", 10.0, "General")
+
+        today = date.today()
+        report = finance_svc.financial_report("day", start=today - timedelta(days=7), end=today)
+        self.assertEqual(report["interval"], "day")
+        self.assertGreaterEqual(len(report["rows"]), 1)
+        self.assertEqual(report["totals"]["revenue"], 40.0)
+        self.assertEqual(report["totals"]["profit"], 24.0)
+        self.assertEqual(report["totals"]["expenses"], 10.0)
+        self.assertEqual(report["totals"]["net"], 14.0)
+
+        monthly = finance_svc.financial_report("month")
+        self.assertEqual(monthly["interval"], "month")
+        self.assertIn("totals", monthly)
+
+    def test_invoice_affects_business_flag(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+
+        from services.services import InventoryService, SalesService, ExpenseService, ExpenseLimitService, FinanceService, InvoiceService
+
+        inv_svc = InventoryService(auth)
+        sales_svc = SalesService(inv_svc, auth)
+        exp_svc = ExpenseService(ExpenseLimitService(auth), auth)
+        finance_svc = FinanceService(sales_svc, exp_svc)
+        invoice_svc = InvoiceService(auth)
+
+        p = inv_svc.add_product("Doc SKU", 50.0, 20.0, 100, 5, product_type="storable")
+        stock_before = inv_svc.get_by_id(p.id).stock
+
+        doc_inv = invoice_svc.create_invoice("Doc Customer", affects_business=False)
+        invoice_svc.add_line(doc_inv.id, p.id, p.name, 2, 50.0)
+        invoice_svc.confirm(doc_inv.id)
+
+        summ = finance_svc.summary()
+        self.assertEqual(summ["revenue"], 0.0)
+        self.assertEqual(summ["sales_count"], 0)
+        self.assertEqual(inv_svc.get_by_id(p.id).stock, stock_before)
+
+        biz_inv = invoice_svc.create_invoice("Biz Customer", affects_business=True)
+        invoice_svc.add_line(biz_inv.id, p.id, p.name, 1, 50.0)
+        invoice_svc.confirm(biz_inv.id)
+
+        summ2 = finance_svc.summary()
+        self.assertEqual(summ2["revenue"], 50.0)
+        self.assertEqual(summ2["sales_count"], 1)
+        self.assertEqual(inv_svc.get_by_id(p.id).stock, stock_before - 1)
+
         from database.db import ProductRow, SaleRow, InvoiceRow, InvoicePaymentRow, InventoryMovementRow
         
         self.assertTrue(ProductRow.organization_id.index)

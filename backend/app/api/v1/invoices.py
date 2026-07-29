@@ -26,11 +26,13 @@ class InvoiceCreateIn(BaseModel):
     vat_percent: float | None = None
     discount_percent: float = Field(default=0, ge=0, le=100)
     customer_id: int | None = None
+    affects_business: bool = True
 
 
 class InvoiceDraftSettingsIn(BaseModel):
     vat_percent: float | None = Field(default=None, ge=0)
     discount_percent: float | None = Field(default=None, ge=0, le=100)
+    affects_business: bool | None = None
 
 
 class InvoiceLineIn(BaseModel):
@@ -79,6 +81,7 @@ def create_invoice(body: InvoiceCreateIn, svc: Annotated[InvoiceService, Depends
         "due_date": body.due_date,
         "discount_percent": body.discount_percent,
         "customer_id": body.customer_id,
+        "affects_business": body.affects_business,
     }
     if body.vat_percent is not None:
         kwargs["vat_percent"] = body.vat_percent
@@ -96,6 +99,7 @@ def update_draft_settings(
         invoice_id,
         vat_percent=body.vat_percent,
         discount_percent=body.discount_percent,
+        affects_business=body.affects_business,
     )
 
 

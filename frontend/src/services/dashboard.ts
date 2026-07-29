@@ -54,3 +54,50 @@ export function useInventorySummary() {
 export function useTopProducts() {
   return useQuery({ queryKey: ["dashboard", "top-products"], queryFn: fetchTopProducts });
 }
+
+export type FinancialInterval = "day" | "week" | "month" | "year" | "custom";
+
+export interface FinancialReportRow {
+  period_start: string;
+  period: string;
+  revenue: number;
+  profit: number;
+  expenses: number;
+  net: number;
+  margin: number;
+}
+
+export interface FinancialReport {
+  interval: FinancialInterval;
+  start: string;
+  end: string;
+  rows: FinancialReportRow[];
+  totals: Omit<FinancialReportRow, "period_start" | "period">;
+}
+
+export async function fetchFinancialReport(params: {
+  interval: FinancialInterval;
+  start?: string;
+  end?: string;
+}) {
+  const { data } = await api.get<FinancialReport>("/dashboard/financial-report", {
+    params: {
+      interval: params.interval,
+      ...(params.start ? { start: params.start } : {}),
+      ...(params.end ? { end: params.end } : {}),
+    },
+  });
+  return data;
+}
+
+export function useFinancialReport(params: {
+  interval: FinancialInterval;
+  start?: string;
+  end?: string;
+}) {
+  return useQuery({
+    queryKey: ["dashboard", "financial-report", params.interval, params.start, params.end],
+    queryFn: () => fetchFinancialReport(params),
+    enabled: params.interval !== "custom" || Boolean(params.start && params.end),
+  });
+}

@@ -99,6 +99,7 @@ export default function InvoicesPage() {
   const [createVat, setCreateVat] = useState(workspaceVat > 0);
   const [createVatPct, setCreateVatPct] = useState(String(workspaceVat));
   const [createDiscountPct, setCreateDiscountPct] = useState("0");
+  const [createAffectsBusiness, setCreateAffectsBusiness] = useState(true);
   const [draftLines, setDraftLines] = useState<DraftLine[]>([]);
   const [formProduct, setFormProduct] = useState("");
   const [formQty, setFormQty] = useState("1");
@@ -116,6 +117,7 @@ export default function InvoicesPage() {
   const [draftVatOn, setDraftVatOn] = useState(workspaceVat > 0);
   const [draftVat, setDraftVat] = useState(String(workspaceVat));
   const [draftDiscount, setDraftDiscount] = useState("0");
+  const [draftAffectsBusiness, setDraftAffectsBusiness] = useState(true);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["invoices", page + 1, pageSize, listSearch, statusFilter],
@@ -152,8 +154,9 @@ export default function InvoicesPage() {
       setDraftVat(String(vp));
       setDraftVatOn(vp > 0);
       setDraftDiscount(String(inv.discount_percent ?? 0));
+      setDraftAffectsBusiness(inv.affects_business !== false);
     }
-  }, [inv?.id, inv?.vat_percent, inv?.discount_percent, workspaceVat]);
+  }, [inv?.id, inv?.vat_percent, inv?.discount_percent, inv?.affects_business, workspaceVat]);
 
   const createPreview = useMemo(() => {
     const vat = createVat ? Number(createVatPct || 0) : 0;
@@ -257,6 +260,7 @@ export default function InvoicesPage() {
         due_date: createDue.trim() || undefined,
         vat_percent: createVat ? Number(createVatPct) : 0,
         discount_percent: disc,
+        affects_business: createAffectsBusiness,
       });
       let invRow = created as Invoice;
       for (const row of draftLines) {
@@ -279,6 +283,7 @@ export default function InvoicesPage() {
       setCreateDue("");
       setCreateNotes("");
       setCreateDiscountPct("0");
+      setCreateAffectsBusiness(true);
       setCreateVat(workspaceVat > 0);
       setCreateVatPct(String(workspaceVat));
       setDraftLines([]);
@@ -293,6 +298,7 @@ export default function InvoicesPage() {
     mutationFn: () => updateInvoiceDraftSettings(detailId!, {
       vat_percent: draftVatOn ? Number(draftVat) : 0,
       discount_percent: Number(draftDiscount),
+      affects_business: draftAffectsBusiness,
     }),
     onSuccess: () => {
       invalidateAfterInvoice(qc);
@@ -439,7 +445,12 @@ export default function InvoicesPage() {
                   )}
                 </Box>
                 <Stack alignItems={{ xs: "flex-start", sm: "flex-end" }} spacing={0.5}>
-                  <Chip size="small" label={inv.status} color={statusColor[st] ?? "default"} />
+                  <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                    <Chip size="small" label={inv.status} color={statusColor[st] ?? "default"} />
+                    {inv.affects_business === false && (
+                      <Chip size="small" label="Document only" variant="outlined" color="warning" />
+                    )}
+                  </Stack>
                   <Typography variant="body2" color="text.secondary">{formatDate(inv.created_at)}</Typography>
                 </Stack>
               </Stack>
@@ -485,7 +496,7 @@ export default function InvoicesPage() {
 
             {isDraft && (
               <Paper variant="outlined" sx={{ p: 2 }}>
-                <Typography fontWeight={600} sx={{ mb: 1 }}>Tax & discount</Typography>
+                <Typography fontWeight={600} sx={{ mb: 1 }}>Tax, discount & business impact</Typography>
                 <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap" useFlexGap>
                   <FormControlLabel
                     control={<Switch checked={draftVatOn} onChange={(e) => setDraftVatOn(e.target.checked)} />}
@@ -495,11 +506,29 @@ export default function InvoicesPage() {
                     <TextField label="VAT %" type="number" size="small" value={draftVat} onChange={(e) => setDraftVat(e.target.value)} sx={{ width: 120 }} />
                   )}
                   <TextField label="Discount %" type="number" size="small" value={draftDiscount} onChange={(e) => setDraftDiscount(e.target.value)} sx={{ width: 120 }} />
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={draftAffectsBusiness}
+                        onChange={(e) => setDraftAffectsBusiness(e.target.checked)}
+                      />
+                    }
+                    label="Affect business metrics"
+                  />
                   <Button size="small" variant="outlined" onClick={() => settingsMut.mutate()} disabled={settingsMut.isPending}>
                     Apply settings
                   </Button>
                 </Stack>
+                <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+                  When off, confirming this invoice will not change revenue, stock, or accounts.
+                </Typography>
               </Paper>
+            )}
+
+            {!isDraft && inv.affects_business === false && (
+              <Alert severity="info">
+                This invoice is document-only — it was not counted in revenue, stock, or accounts.
+              </Alert>
             )}
 
             <Paper variant="outlined" sx={{ p: 2 }}>
@@ -720,6 +749,18 @@ export default function InvoicesPage() {
             control={<Switch checked={createVat} onChange={(e) => setCreateVat(e.target.checked)} />}
             label="Include VAT"
           />
+          <FormControlLabel
+            control={
+              <Switch
+                checked={createAffectsBusiness}
+                onChange={(e) => setCreateAffectsBusiness(e.target.checked)}
+              />
+            }
+            label="Affect business metrics"
+          />
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: -0.5, mb: 0.5 }}>
+            When on, confirming this invoice updates revenue, profit, stock, and accounts. When off, it is a document-only invoice (PDF/quote).
+          </Typography>
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
             {createVat && (
               <TextField label="VAT %" type="number" value={createVatPct} onChange={(e) => setCreateVatPct(e.target.value)} sx={{ width: 140 }} />
@@ -809,11 +850,16 @@ export default function InvoicesPage() {
             id: "status",
             label: "Status",
             render: (r) => (
-              <Chip
-                size="small"
-                label={r.status}
-                color={statusColor[normStatus(r.status)] ?? "default"}
-              />
+              <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                <Chip
+                  size="small"
+                  label={r.status}
+                  color={statusColor[normStatus(r.status)] ?? "default"}
+                />
+                {r.affects_business === false && (
+                  <Chip size="small" label="Doc only" variant="outlined" color="warning" />
+                )}
+              </Stack>
             ),
           },
           {

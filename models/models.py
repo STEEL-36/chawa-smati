@@ -219,6 +219,7 @@ class Invoice:
     lines: List[InvoiceLine] = field(default_factory=list)
     customer_id: Optional[int] = None
     amount_paid: float = 0.0
+    affects_business: bool = True
     created_by: int = None
     id: int = None
     created_at: datetime = field(default_factory=datetime.now)

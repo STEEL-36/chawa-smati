@@ -345,6 +345,7 @@ class InvoiceRow(Base):
     pdf_generated_at = Column(DateTime, nullable=True)
     customer_id = Column(Integer, ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True, index=True)
     amount_paid = Column(Float, nullable=False, default=0.0, server_default="0.0")
+    affects_business = Column(Boolean, nullable=False, default=True, server_default="true")
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.now)
 
@@ -1206,6 +1207,7 @@ def init_db():
         ensure_product_initial_stock_column,
         ensure_invoice_discount_column,
         ensure_invoice_pdf_columns,
+        ensure_invoice_affects_business_column,
         ensure_company_logo_user_id,
         ensure_organization_settings_json,
         ensure_upload_pipeline_columns,
@@ -1228,6 +1230,7 @@ def init_db():
     ensure_product_initial_stock_column()
     ensure_invoice_discount_column()
     ensure_invoice_pdf_columns()
+    ensure_invoice_affects_business_column()
     ensure_company_logo_user_id()
     ensure_organization_settings_json()
     ensure_upload_pipeline_columns()

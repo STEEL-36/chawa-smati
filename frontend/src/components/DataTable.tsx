@@ -13,6 +13,8 @@ import {
   TableRow,
   TablePagination,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
@@ -70,6 +72,8 @@ export default function DataTable<T extends { id?: number | string }>({
   groupBy,
 }: DataTableProps<T>) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const theme = useTheme();
+  const isMobileCards = useMediaQuery(theme.breakpoints.down("sm"));
 
   const groups = useMemo(() => {
     if (!groupBy) return null;
@@ -119,6 +123,39 @@ export default function DataTable<T extends { id?: number | string }>({
 
   const count = total ?? rows.length;
 
+  const renderCardRow = (row: T, idx: number, keyPrefix = "") => {
+    const rowKey = `${keyPrefix}${row.id ?? idx}`;
+    return (
+      <Paper key={rowKey} variant="outlined" sx={{ p: 1, borderRadius: 1 }}>
+        <Stack spacing={0.5}>
+          {columns.map((col) => {
+            const rawValue = col.render
+              ? col.render(row)
+              : String((row as Record<string, unknown>)[col.id] ?? "");
+
+            const showLabel = Boolean(col.label);
+            return (
+              <Box key={col.id}>
+                {showLabel && (
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ display: "block", fontSize: 11, lineHeight: 1.2 }}
+                  >
+                    {col.label}
+                  </Typography>
+                )}
+                <Box sx={{ textAlign: col.align || "left" }}>
+                  {rawValue || rawValue === 0 ? rawValue : "—"}
+                </Box>
+              </Box>
+            );
+          })}
+        </Stack>
+      </Paper>
+    );
+  };
+
   const renderRow = (row: T, idx: number, keyPrefix = "") => (
     <TableRow key={`${keyPrefix}${row.id ?? idx}`} hover>
       {columns.map((col) => (
@@ -128,6 +165,75 @@ export default function DataTable<T extends { id?: number | string }>({
       ))}
     </TableRow>
   );
+
+  if (isMobileCards) {
+    return (
+      <Paper variant="outlined">
+        <Box sx={{ p: 1 }}>
+          {rows.length === 0 ? (
+            <Box sx={{ py: 3, textAlign: "center" }}>
+              <Typography sx={{ color: "text.secondary" }}>{emptyMessage}</Typography>
+            </Box>
+          ) : groups ? (
+            <Stack spacing={1}>
+              {groups.map((group) => {
+                const isCollapsed = !!collapsed[group.key];
+                const Icon = isCollapsed ? KeyboardArrowDownIcon : KeyboardArrowUpIcon;
+                return (
+                  <Box key={group.key}>
+                    <Box
+                      onClick={() => toggle(group.key)}
+                      sx={{
+                        bgcolor: "action.hover",
+                        cursor: "pointer",
+                        borderRadius: 1,
+                        px: 1,
+                        py: 0.75,
+                        "&:hover": { bgcolor: "action.selected" },
+                        userSelect: "none",
+                      }}
+                    >
+                      <Stack direction="row" alignItems="center" spacing={1}>
+                        <Icon fontSize="small" sx={{ color: "text.secondary" }} />
+                        <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1, fontSize: 13 }}>
+                          {group.label} ({group.rows.length} total records)
+                        </Typography>
+                      </Stack>
+                    </Box>
+
+                    {!isCollapsed && (
+                      <Stack spacing={1} sx={{ mt: 1 }}>
+                        {group.rows.map((row, idx) => renderCardRow(row, idx, `${group.key}-`))}
+                      </Stack>
+                    )}
+                  </Box>
+                );
+              })}
+            </Stack>
+          ) : (
+            <Stack spacing={1}>
+              {rows.map((row, idx) => renderCardRow(row, idx))}
+            </Stack>
+          )}
+        </Box>
+
+        {onPageChange && (
+          <TablePagination
+            component="div"
+            count={count}
+            page={page}
+            onPageChange={(_, p) => onPageChange(p)}
+            rowsPerPage={pageSize}
+            onRowsPerPageChange={(e) => {
+              onPageSizeChange?.(parseInt(e.target.value, 10));
+              onPageChange?.(0);
+            }}
+            rowsPerPageOptions={["10", "25", "50"].map((x) => Number(x))}
+          />
+        )}
+      </Paper>
+    );
+  }
 
   return (
     <Paper variant="outlined">

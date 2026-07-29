@@ -165,7 +165,8 @@ export async function fetchOweOwedSummary(): Promise<OweOwedSummary> {
   // AR: Confirmed unpaid only — exclude Draft / Paid / Cancelled.
   const outstandingInvoices = invRows.filter((x) => {
     const st = String(x.status ?? "").toLowerCase();
-    return st === "confirmed";
+    if (st !== "confirmed") return false;
+    return x.affects_business !== false;
   });
 
   const payables_total = Math.round(

@@ -308,18 +308,61 @@ export default function InventoryPage() {
       <Divider sx={{ mb: 2 }} />
       <Box sx={{ p: 2, border: 1, borderColor: "divider", borderRadius: 2, mb: 3 }}>
         <Stack spacing={2}>
-          <Stack direction="row" spacing={2} flexWrap="wrap">
-            <TextField label="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} sx={{ minWidth: 200, flex: 1 }} />
-            <TextField label="Sell Price" type="number" value={form.price} onChange={(e) => setForm({ ...form, price: +e.target.value })} sx={{ width: 140 }} />
-            <TextField label="Cost Price" type="number" value={form.cost_price} onChange={(e) => setForm({ ...form, cost_price: +e.target.value })} sx={{ width: 140 }} />
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={2} flexWrap="wrap">
+            <TextField
+              label="Name"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              sx={{ minWidth: 200, flex: 1, width: { xs: "100%", sm: "auto" } }}
+            />
+            <TextField
+              label="Sell Price"
+              type="number"
+              value={form.price}
+              onChange={(e) => setForm({ ...form, price: +e.target.value })}
+              sx={{ width: { xs: "100%", sm: 140 } }}
+            />
+            <TextField
+              label="Cost Price"
+              type="number"
+              value={form.cost_price}
+              onChange={(e) => setForm({ ...form, cost_price: +e.target.value })}
+              sx={{ width: { xs: "100%", sm: 140 } }}
+            />
           </Stack>
-          <Stack direction="row" spacing={2} flexWrap="wrap">
-            <TextField label="Stock" type="number" value={form.stock} onChange={(e) => setForm({ ...form, stock: +e.target.value })} sx={{ width: 140 }} />
-            <TextField label="Min Stock" type="number" value={form.min_stock} onChange={(e) => setForm({ ...form, min_stock: +e.target.value })} sx={{ width: 140 }} />
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={2} flexWrap="wrap">
+            <TextField
+              label="Stock"
+              type="number"
+              value={form.stock}
+              onChange={(e) => setForm({ ...form, stock: +e.target.value })}
+              sx={{ width: { xs: "100%", sm: 140 } }}
+            />
+            <TextField
+              label="Min Stock"
+              type="number"
+              value={form.min_stock}
+              onChange={(e) => setForm({ ...form, min_stock: +e.target.value })}
+              sx={{ width: { xs: "100%", sm: 140 } }}
+            />
           </Stack>
-          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
-            <Button variant="contained" color="success" onClick={() => saveMut.mutate()} disabled={saveMut.isPending}>Save</Button>
-            <Button variant="outlined" onClick={clearForm}>Cancel</Button>
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ xs: "stretch", sm: "center" }} flexWrap="wrap">
+            <Button
+              variant="contained"
+              color="success"
+              onClick={() => saveMut.mutate()}
+              disabled={saveMut.isPending}
+              sx={{ width: { xs: "100%", sm: "auto" } }}
+            >
+              Save
+            </Button>
+            <Button
+              variant="outlined"
+              onClick={clearForm}
+              sx={{ width: { xs: "100%", sm: "auto" } }}
+            >
+              Cancel
+            </Button>
             {error && <Alert severity="error" sx={{ py: 0 }}>{error}</Alert>}
             {success && <Alert severity="success" sx={{ py: 0 }}>{success}</Alert>}
           </Stack>

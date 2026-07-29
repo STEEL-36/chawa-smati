@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from backend.app.api.helpers import api_call
 from backend.app.deps import get_finance_service, get_inventory_lookup
@@ -26,6 +27,16 @@ def activity(svc: Annotated[FinanceService, Depends(get_finance_service)]):
 @router.get("/series")
 def series(svc: Annotated[FinanceService, Depends(get_finance_service)]):
     return api_call(svc.daily_series)
+
+
+@router.get("/financial-report")
+def financial_report(
+    svc: Annotated[FinanceService, Depends(get_finance_service)],
+    interval: str = Query("day", description="day | week | month | year | custom"),
+    start: date | None = Query(None, description="Start date (required for custom)"),
+    end: date | None = Query(None, description="End date (required for custom)"),
+):
+    return api_call(svc.financial_report, interval=interval, start=start, end=end)
 
 
 @router.get("/low-stock")

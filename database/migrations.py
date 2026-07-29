@@ -763,6 +763,28 @@ def ensure_invoice_pdf_columns():
             )
 
 
+def ensure_invoice_affects_business_column():
+    """Whether confirming an invoice updates sales, stock, and GL."""
+    with engine.begin() as conn:
+        if not _table_exists(conn, "invoices"):
+            return
+        cols = _table_columns(conn, "invoices")
+        if "affects_business" in cols:
+            return
+        if engine.dialect.name == "sqlite":
+            conn.execute(
+                text(
+                    'ALTER TABLE "invoices" ADD COLUMN affects_business BOOLEAN NOT NULL DEFAULT 1'
+                )
+            )
+        else:
+            conn.execute(
+                text(
+                    'ALTER TABLE "invoices" ADD COLUMN IF NOT EXISTS affects_business BOOLEAN NOT NULL DEFAULT TRUE'
+                )
+            )
+
+
 def ensure_company_logo_user_id():
     """Backfill legacy company_logos.user_id for org-scoped logo uploads."""
     with engine.begin() as conn:

@@ -1,7 +1,7 @@
 import { Outlet, useNavigate, useLocation } from "react-router-dom";
 import {
   Box, Button, Drawer, IconButton, List, ListItemButton, ListItemIcon,
-  ListItemText, Typography, useMediaQuery, useTheme,
+  ListItemText, Typography, useMediaQuery, useTheme, BottomNavigation, BottomNavigationAction, Paper,
 } from "@mui/material";
 import MenuIcon from "@mui/icons-material/Menu";
 import DashboardOutlinedIcon from "@mui/icons-material/DashboardOutlined";
@@ -17,6 +17,7 @@ import MonitorHeartOutlinedIcon from "@mui/icons-material/MonitorHeartOutlined";
 import SwitchAccountOutlinedIcon from "@mui/icons-material/SwitchAccountOutlined";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import LogoutIcon from "@mui/icons-material/Logout";
+import AppsIcon from "@mui/icons-material/Apps";
 import { useState } from "react";
 import { usePlatformAuthStore } from "@/store/platformAuthStore";
 import { SHELL_SIDEBAR_WIDTH, light, dark } from "@/theme";
@@ -37,6 +38,13 @@ const NAV = [
   { path: "/platform/system", label: "System", icon: <MonitorHeartOutlinedIcon fontSize="small" /> },
   { path: "/platform/impersonation", label: "Impersonation", icon: <SwitchAccountOutlinedIcon fontSize="small" /> },
   { path: "/platform/audit", label: "Audit", icon: <HistoryOutlinedIcon fontSize="small" /> },
+];
+
+const MOBILE_TABS = [
+  { key: "dashboard", label: "Home", path: "/platform/dashboard", icon: <DashboardOutlinedIcon /> },
+  { key: "tenants", label: "Tenants", path: "/platform/tenants", icon: <BusinessOutlinedIcon /> },
+  { key: "users", label: "Users", path: "/platform/users", icon: <ManageAccountsOutlinedIcon /> },
+  { key: "more", label: "More", path: "", icon: <AppsIcon /> },
 ];
 
 export default function PlatformLayout() {
@@ -81,24 +89,106 @@ export default function PlatformLayout() {
     </Box>
   );
 
+  const mobileIndex = (() => {
+    const match = MOBILE_TABS.findIndex(
+      (t) => t.key !== "more" && t.path && location.pathname.startsWith(t.path),
+    );
+    return match >= 0 ? match : MOBILE_TABS.findIndex((t) => t.key === "more");
+  })();
+
   return (
-    <Box sx={{ display: "flex", minHeight: "100vh" }}>
+    <Box sx={{ display: "flex", minHeight: "100vh", bgcolor: "background.default" }}>
+      {isMobile && (
+        <Box
+          sx={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            zIndex: (t) => t.zIndex.appBar,
+            bgcolor: tokens.nav,
+            borderBottom: `1px solid ${tokens.border}`,
+            display: "flex",
+            alignItems: "center",
+            gap: 1,
+            px: 1,
+            py: 0.75,
+          }}
+        >
+          <IconButton onClick={() => setOpen(true)} size="small">
+            <MenuIcon />
+          </IconButton>
+
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flex: 1, minWidth: 0 }}>
+            <BrandLogo width={110} height={30} />
+            <Typography noWrap sx={{ fontSize: 13, color: tokens.text, fontWeight: 600 }}>
+              {(user as { full_name?: string })?.full_name?.split(" ")[0] || "Admin"}
+            </Typography>
+          </Box>
+
+          <IconButton
+            size="small"
+            onClick={() => logout().then(() => { window.location.href = "/platform/login"; })}
+            aria-label="Sign out"
+          >
+            <LogoutIcon fontSize="small" />
+          </IconButton>
+        </Box>
+      )}
+
       {!isMobile && sidebar}
       {isMobile && (
         <Drawer open={open} onClose={() => setOpen(false)}>
           {sidebar}
         </Drawer>
       )}
-      <Box component="main" sx={{ flex: 1, p: { xs: 2, md: 3 } }}>
-        {isMobile && (
-          <IconButton onClick={() => setOpen(true)} sx={{ mb: 1 }}>
-            <MenuIcon />
-          </IconButton>
-        )}
+      <Box
+        component="main"
+        sx={{
+          flex: 1,
+          p: { xs: 2, md: 3 },
+          mt: isMobile ? 6 : 0,
+          pb: isMobile ? 10 : 3,
+        }}
+      >
         <PlatformErrorBoundary>
           <Outlet />
         </PlatformErrorBoundary>
       </Box>
+
+      {isMobile && (
+        <Paper
+          sx={{
+            position: "fixed",
+            bottom: 0,
+            left: 0,
+            right: 0,
+            zIndex: (t) => t.zIndex.appBar,
+            borderTop: `1px solid ${tokens.border}`,
+          }}
+          elevation={0}
+        >
+          <BottomNavigation
+            showLabels
+            value={mobileIndex}
+            onChange={(_, idx) => {
+              const tab = MOBILE_TABS[idx];
+              if (!tab) return;
+              if (tab.key === "more") {
+                setOpen(true);
+              } else {
+                setOpen(false);
+                navigate(tab.path);
+              }
+            }}
+            sx={{ bgcolor: tokens.nav }}
+          >
+            {MOBILE_TABS.map((t) => (
+              <BottomNavigationAction key={t.key} label={t.label} icon={t.icon} />
+            ))}
+          </BottomNavigation>
+        </Paper>
+      )}
     </Box>
   );
 }

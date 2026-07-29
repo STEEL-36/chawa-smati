@@ -29,6 +29,7 @@ export interface Invoice {
   due_date?: string;
   lines?: InvoiceLine[];
   pdf_path?: string;
+  affects_business?: boolean;
 }
 
 export interface InvoicePage {
@@ -76,6 +77,7 @@ export async function createInvoice(payload: {
   due_date?: string;
   vat_percent?: number;
   discount_percent?: number;
+  affects_business?: boolean;
 }) {
   const { data } = await api.post<Invoice>("/invoices", payload);
   return data;
@@ -83,7 +85,7 @@ export async function createInvoice(payload: {
 
 export async function updateInvoiceDraftSettings(
   invoiceId: number,
-  payload: { vat_percent?: number; discount_percent?: number },
+  payload: { vat_percent?: number; discount_percent?: number; affects_business?: boolean },
 ) {
   const { data } = await api.patch(`/invoices/${invoiceId}/draft-settings`, payload);
   return data;

@@ -238,6 +238,7 @@ def _inv(row, lines):
         lines=[_line(l) for l in lines],
         customer_id=getattr(row, "customer_id", None),
         amount_paid=float(getattr(row, "amount_paid", 0.0) or 0.0),
+        affects_business=bool(getattr(row, "affects_business", True)),
         created_by=row.created_by,
         due_date=row.due_date,
     )
@@ -262,6 +263,7 @@ def _inv_list_item(row, line_subtotal: float = 0.0):
         lines=[],
         customer_id=getattr(row, "customer_id", None),
         amount_paid=float(getattr(row, "amount_paid", 0.0) or 0.0),
+        affects_business=bool(getattr(row, "affects_business", True)),
         created_by=row.created_by,
         due_date=row.due_date,
     )
@@ -2352,6 +2354,199 @@ class FinanceService:
             "expenses": [exp[d] for d in day_list],
         }
 
+    def _resolve_financial_window(
+        self,
+        interval: str,
+        start: date | None = None,
+        end: date | None = None,
+    ) -> tuple[date, date]:
+        """Resolve inclusive start/end dates for financial report intervals."""
+        key = (interval or "day").strip().lower()
+        today = date.today()
+        end_d = end or today
+        if key == "custom":
+            if not start or not end:
+                raise ValueError("Custom interval requires start and end dates (YYYY-MM-DD).")
+            if start > end:
+                raise ValueError("Start date must be on or before end date.")
+            return start, end
+        if key == "day":
+            # Daily view = one exact calendar date (default today).
+            if start and end:
+                return start, end
+            if start:
+                return start, start
+            return today, today
+        if key == "week":
+            return end_d - timedelta(weeks=11), end_d
+        if key == "month":
+            y, m = end_d.year, end_d.month
+            m -= 11
+            while m <= 0:
+                m += 12
+                y -= 1
+            return date(y, m, 1), end_d
+        if key == "year":
+            return date(end_d.year - 4, 1, 1), end_d
+        raise ValueError(
+            "Invalid interval. Use day, week, month, year, or custom."
+        )
+
+    def _daily_financial_map(self, start: date, end: date) -> dict[date, dict[str, float]]:
+        """Per-day revenue, gross profit, and expenses within inclusive date range."""
+        if start > end:
+            raise ValueError("Start date must be on or before end date.")
+        day_list = [start + timedelta(i) for i in range((end - start).days + 1)]
+        out = {
+            d: {"revenue": 0.0, "profit": 0.0, "expenses": 0.0}
+            for d in day_list
+        }
+        oid = _org_id(self._s._auth)
+        start_dt = datetime.combine(start, datetime.min.time())
+        end_dt = datetime.combine(end + timedelta(days=1), datetime.min.time())
+
+        with get_session() as db:
+            # Cast to date so Postgres/SQLite bucket by calendar day consistently.
+            sale_day = func.date(SaleRow.created_at)
+            exp_day = func.date(ExpenseRow.created_at)
+
+            for d, rev, profit in (
+                db.query(
+                    sale_day,
+                    func.coalesce(func.sum(SaleRow.quantity * SaleRow.unit_price), 0),
+                    func.coalesce(
+                        func.sum(
+                            SaleRow.quantity * (SaleRow.unit_price - SaleRow.unit_cost)
+                        ),
+                        0,
+                    ),
+                )
+                .filter(
+                    SaleRow.organization_id == oid,
+                    SaleRow.created_at >= start_dt,
+                    SaleRow.created_at < end_dt,
+                )
+                .group_by(sale_day)
+                .all()
+            ):
+                if not d:
+                    continue
+                key = d if isinstance(d, date) else date.fromisoformat(str(d)[:10])
+                if key not in out:
+                    continue
+                out[key]["revenue"] += round(float(rev or 0), 2)
+                out[key]["profit"] += round(float(profit or 0), 2)
+
+            for d, total in (
+                db.query(exp_day, func.coalesce(func.sum(ExpenseRow.amount), 0))
+                .filter(
+                    ExpenseRow.organization_id == oid,
+                    ExpenseRow.created_at >= start_dt,
+                    ExpenseRow.created_at < end_dt,
+                )
+                .group_by(exp_day)
+                .all()
+            ):
+                if not d:
+                    continue
+                key = d if isinstance(d, date) else date.fromisoformat(str(d)[:10])
+                if key not in out:
+                    continue
+                out[key]["expenses"] += round(float(total or 0), 2)
+
+        return out
+
+    @staticmethod
+    def _bucket_key(day: date, interval: str):
+        key = interval.lower()
+        if key in ("day", "custom"):
+            return day, day.strftime("%b %d, %Y")
+        if key == "week":
+            week_start = day - timedelta(days=day.weekday())
+            label = f"Week of {week_start.strftime('%b %d, %Y')}"
+            return week_start, label
+        if key == "month":
+            month_start = date(day.year, day.month, 1)
+            return month_start, month_start.strftime("%b %Y")
+        if key == "year":
+            year_start = date(day.year, 1, 1)
+            return year_start, str(day.year)
+        return day, day.isoformat()
+
+    @staticmethod
+    def _rollup_row(revenue: float, profit: float, expenses: float) -> dict:
+        net = round(profit - expenses, 2)
+        margin = round(net / revenue * 100, 2) if revenue else 0.0
+        return {
+            "revenue": round(revenue, 2),
+            "profit": round(profit, 2),
+            "expenses": round(expenses, 2),
+            "net": net,
+            "margin": margin,
+        }
+
+    def financial_report(
+        self,
+        interval: str = "day",
+        start: date | None = None,
+        end: date | None = None,
+    ) -> dict:
+        """
+        Revenue, gross profit, expenses, and net by day/week/month/year/custom range.
+        """
+        key = (interval or "day").strip().lower()
+        if key not in ("day", "week", "month", "year", "custom"):
+            raise ValueError(
+                "Invalid interval. Use day, week, month, year, or custom."
+            )
+        start_d, end_d = self._resolve_financial_window(key, start, end)
+        daily = self._daily_financial_map(start_d, end_d)
+
+        buckets: dict = {}
+        for day in sorted(daily.keys()):
+            b_start, label = self._bucket_key(day, "day" if key == "custom" else key)
+            slot = buckets.setdefault(
+                b_start,
+                {"period_start": b_start.isoformat(), "period": label, "revenue": 0.0, "profit": 0.0, "expenses": 0.0},
+            )
+            slot["revenue"] += daily[day]["revenue"]
+            slot["profit"] += daily[day]["profit"]
+            slot["expenses"] += daily[day]["expenses"]
+
+        rows = []
+        for b_start in sorted(buckets.keys(), reverse=(key == "day")):
+            slot = buckets[b_start]
+            rolled = self._rollup_row(slot["revenue"], slot["profit"], slot["expenses"])
+            rows.append(
+                {
+                    "period_start": slot["period_start"],
+                    "period": slot["period"],
+                    **rolled,
+                }
+            )
+
+        if key == "day" and not rows:
+            rows.append(
+                {
+                    "period_start": start_d.isoformat(),
+                    "period": start_d.strftime("%b %d, %Y"),
+                    **self._rollup_row(0.0, 0.0, 0.0),
+                }
+            )
+
+        totals = self._rollup_row(
+            sum(r["revenue"] for r in rows),
+            sum(r["profit"] for r in rows),
+            sum(r["expenses"] for r in rows),
+        )
+        return {
+            "interval": key,
+            "start": start_d.isoformat(),
+            "end": end_d.isoformat(),
+            "rows": rows,
+            "totals": totals,
+        }
+
 
 # ── Invoice ───────────────────────────────────────────────────────────────────
 
@@ -2441,7 +2636,8 @@ class InvoiceService:
     def create_invoice(self, customer_name, customer_email="",
                        customer_address="", vat_percent=16.0,
                        discount_percent=0.0,
-                       notes="", due_date=None, created_by=None, customer_id=None):
+                       notes="", due_date=None, created_by=None, customer_id=None,
+                       affects_business=True):
         oid = _org_id(self._auth)
         with get_session() as db:
             if customer_id is not None:
@@ -2475,6 +2671,7 @@ class InvoiceService:
                 discount_percent=max(0.0, float(discount_percent or 0)),
                 notes=notes.strip(),
                 customer_id=customer_id,
+                affects_business=bool(affects_business),
                 created_by=created_by,
             )
             db.add(row)
@@ -2523,6 +2720,7 @@ class InvoiceService:
         *,
         vat_percent: float | None = None,
         discount_percent: float | None = None,
+        affects_business: bool | None = None,
     ):
         oid = _org_id(self._auth)
         with get_session() as db:
@@ -2535,6 +2733,8 @@ class InvoiceService:
                 inv.vat_percent = max(0.0, float(vat_percent))
             if discount_percent is not None:
                 inv.discount_percent = max(0.0, min(100.0, float(discount_percent)))
+            if affects_business is not None:
+                inv.affects_business = bool(affects_business)
             db.commit()
             return self.get_by_id(invoice_id)
 
@@ -2552,66 +2752,67 @@ class InvoiceService:
             lines = db.query(InvoiceLineRow).filter_by(invoice_id=iid).all()
             if not lines:
                 raise ValueError("Add at least one line first.")
-            
-            # Step 1: Validate and reserve stock for storable products
+
+            affects = bool(getattr(r, "affects_business", True))
             storable_updates = []
             total_cogs = 0.0
-            
-            for line in lines:
-                prod = db.query(ProductRow).filter_by(id=line.product_id).with_for_update().first()
-                if not prod or prod.organization_id != oid:
-                    raise ValueError(f"Product '{line.product_name}' not found.")
-                
-                is_storable = getattr(prod, "product_type", "storable") == "storable"
-                if is_storable:
-                    if prod.stock < line.quantity:
-                        raise ValueError(f"Insufficient stock for '{prod.name}'. Available: {prod.stock}")
-                    storable_updates.append((prod, line.quantity, prod.cost_price))
-                    total_cogs += round(line.quantity * prod.cost_price, 2)
-            
-            # Step 2: Apply stock decrements, log inventory movements, and create SaleRow records
-            for prod, qty, cost in storable_updates:
-                prod.stock = prod.stock - qty
-                from database.db import InventoryMovementRow
-                mv = InventoryMovementRow(
-                    organization_id=oid,
-                    product_id=prod.id,
-                    quantity=-float(qty),
-                    type="SALE",
-                    reference=f"INV-{r.invoice_number or iid}",
-                )
-                db.add(mv)
-            
-            # Create SaleRow records for all invoice lines
-            for line in lines:
-                p_db = db.get(ProductRow, line.product_id)
-                is_st = getattr(p_db, "product_type", "storable") == "storable"
-                
-                sale_row = SaleRow(
-                    organization_id=oid,
-                    product_id=line.product_id,
-                    product_name=line.product_name,
-                    quantity=int(line.quantity),
-                    unit_price=line.unit_price,
-                    unit_cost=p_db.cost_price if is_st else 0.0,
-                    customer_id=r.customer_id,
-                    invoice_id=r.id,
-                    created_by=uid,
-                )
-                db.add(sale_row)
-            
+
+            if affects:
+                # Step 1: Validate and reserve stock for storable products
+                for line in lines:
+                    prod = db.query(ProductRow).filter_by(id=line.product_id).with_for_update().first()
+                    if not prod or prod.organization_id != oid:
+                        raise ValueError(f"Product '{line.product_name}' not found.")
+
+                    is_storable = getattr(prod, "product_type", "storable") == "storable"
+                    if is_storable:
+                        if prod.stock < line.quantity:
+                            raise ValueError(f"Insufficient stock for '{prod.name}'. Available: {prod.stock}")
+                        storable_updates.append((prod, line.quantity, prod.cost_price))
+                        total_cogs += round(line.quantity * prod.cost_price, 2)
+
+                # Step 2: Apply stock decrements, log inventory movements, and create SaleRow records
+                for prod, qty, cost in storable_updates:
+                    prod.stock = prod.stock - qty
+                    from database.db import InventoryMovementRow
+                    mv = InventoryMovementRow(
+                        organization_id=oid,
+                        product_id=prod.id,
+                        quantity=-float(qty),
+                        type="SALE",
+                        reference=f"INV-{r.invoice_number or iid}",
+                    )
+                    db.add(mv)
+
+                for line in lines:
+                    p_db = db.get(ProductRow, line.product_id)
+                    is_st = getattr(p_db, "product_type", "storable") == "storable"
+
+                    sale_row = SaleRow(
+                        organization_id=oid,
+                        product_id=line.product_id,
+                        product_name=line.product_name,
+                        quantity=int(line.quantity),
+                        unit_price=line.unit_price,
+                        unit_cost=p_db.cost_price if is_st else 0.0,
+                        customer_id=r.customer_id,
+                        invoice_id=r.id,
+                        created_by=uid,
+                    )
+                    db.add(sale_row)
+
             r.status = "Confirmed"
             db.commit()
-            
+
             audit_action(
                 self._auth,
                 "invoice.confirm",
                 resource_type="invoice",
                 resource_id=str(iid),
             )
-            
+
         inv = self.get_by_id(iid)
-        if post_journals:
+        if affects and post_journals:
             self._require_invoice_confirm_journal(inv, created_by=uid)
             if total_cogs > 0.0:
                 self._require_invoice_cogs_journal(inv, total_cogs, created_by=uid)
@@ -2667,8 +2868,9 @@ class InvoiceService:
             db.refresh(r)
             
             inv_domain = _inv(r, lines)
-            
-            if post_journals:
+
+            affects = bool(getattr(r, "affects_business", True))
+            if affects and post_journals:
                 ok = False
                 try:
                     ok = bool(self._acc.post_payment_journal(inv_domain, amount, payment_method, reference, created_by=created_by))
@@ -2711,7 +2913,10 @@ class InvoiceService:
                 raise ValueError(f"Cannot cancel invoice in status '{r.status}'.")
 
             prev_status = r.status
-            had_confirm_effects = prev_status in ("Confirmed", "Partially Paid")
+            had_confirm_effects = (
+                prev_status in ("Confirmed", "Partially Paid")
+                and bool(getattr(r, "affects_business", True))
+            )
 
             if had_confirm_effects:
                 from database.db import InventoryMovementRow, InvoicePaymentRow
@@ -3542,6 +3747,7 @@ class AccountsService:
                 db.query(InvoiceRow)
                 .filter_by(organization_id=oid)
                 .filter(InvoiceRow.status.in_(("Confirmed", "Partially Paid")))
+                .filter(InvoiceRow.affects_business.is_(True))
                 .all()
             )
             categories = {"current": 0.0, "31_60": 0.0, "61_90": 0.0, "over_90": 0.0}

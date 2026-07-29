@@ -1,4 +1,4 @@
-import { Alert, Box, Button, Card, CardContent, Stack, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
+import { Alert, Box, Button, Card, CardContent, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import { Link as RouterLink } from "react-router-dom";
 import TrendingUpOutlinedIcon from "@mui/icons-material/TrendingUpOutlined";
 import GroupOutlinedIcon from "@mui/icons-material/GroupOutlined";
@@ -9,15 +9,31 @@ import { KpiGrid } from "@/components/KpiCard";
 import DataTable from "@/components/DataTable";
 import SparklineBars from "@/components/SparklineBars";
 import { formatMoney } from "@/utils/format";
-import { useActivity, useDashboardSeries, useDashboardSummary, useInventorySummary, useLowStock, useTopProducts } from "@/services/dashboard";
+import {
+  FinancialInterval,
+  FinancialReportRow,
+  useActivity,
+  useDashboardSeries,
+  useDashboardSummary,
+  useFinancialReport,
+  useInventorySummary,
+  useLowStock,
+  useTopProducts,
+} from "@/services/dashboard";
 import { useAuthStore } from "@/store/authStore";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 /** Mirrors Flet build_dashboard KPI view modes (not a redesign). */
 type TopView = "speedometer" | "modern" | "classic";
 
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
 export default function DashboardPage() {
   const [topView, setTopView] = useState<TopView>("speedometer");
+  const [finInterval, setFinInterval] = useState<FinancialInterval>("day");
+  const [selectedDay, setSelectedDay] = useState(todayIso);
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
   const { canAccess, profile } = useAuthStore();
   const currency = profile?.currency || "USD";
   const summaryQ = useDashboardSummary();
@@ -26,6 +42,21 @@ export default function DashboardPage() {
   const seriesQ = useDashboardSeries();
   const invSummaryQ = useInventorySummary();
   const topProductsQ = useTopProducts();
+  const finReportQ = useFinancialReport({
+    interval: finInterval,
+    start:
+      finInterval === "custom"
+        ? customStart
+        : finInterval === "day"
+          ? selectedDay
+          : undefined,
+    end:
+      finInterval === "custom"
+        ? customEnd
+        : finInterval === "day"
+          ? selectedDay
+          : undefined,
+  });
 
   const summaryRaw = summaryQ.data as Record<string, unknown> | undefined;
   const s = summaryRaw as Record<string, number> | undefined;
@@ -52,6 +83,26 @@ export default function DashboardPage() {
   ].slice(0, 10);
 
   const money = (n: number) => formatMoney(n, currency);
+
+  const finRows = useMemo(
+    () => (finReportQ.data?.rows ?? []).map((r, i) => ({ ...r, id: r.period_start || String(i) })),
+    [finReportQ.data?.rows],
+  );
+  const finTotals = finReportQ.data?.totals;
+  const finRangeLabel = finReportQ.data
+    ? finReportQ.data.start === finReportQ.data.end
+      ? finReportQ.data.start
+      : `${finReportQ.data.start} → ${finReportQ.data.end}`
+    : "";
+  const finTotalPrefix = finInterval === "day" ? "Day" : "Total";
+
+  const intervalLabel: Record<FinancialInterval, string> = {
+    day: "Daily",
+    week: "Weekly",
+    month: "Monthly",
+    year: "Annually",
+    custom: "Custom",
+  };
 
   // Flet: top metrics always Net margin, Avg order, Stock health, Sales count, Expenses count
   // Finance snapshot (Revenue/Expenses/Net/Margin) sits below regardless of view mode.
@@ -145,6 +196,143 @@ export default function DashboardPage() {
         Finance snapshot
       </Typography>
       <KpiGrid items={financeKpis} />
+
+      <Card sx={{ mb: 1.5 }}>
+        <CardContent>
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            justifyContent="space-between"
+            alignItems={{ xs: "flex-start", sm: "center" }}
+            spacing={1.5}
+            sx={{ mb: 1.5 }}
+          >
+            <Box>
+              <Typography variant="h6" gutterBottom sx={{ mb: 0.25 }}>
+                Revenue & expenses by period
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {finInterval === "day"
+                  ? finRangeLabel
+                    ? `Figures for ${finRangeLabel} only (not all-time).`
+                    : "Pick a date to see that day's revenue, profit, expenses, and net."
+                  : finRangeLabel || "Revenue, gross profit, expenses, and net for each period."}
+              </Typography>
+            </Box>
+            <ToggleButtonGroup
+              size="small"
+              value={finInterval}
+              exclusive
+              onChange={(_, v) => v && setFinInterval(v)}
+              sx={{ flexWrap: "wrap" }}
+            >
+              {(["day", "week", "month", "year", "custom"] as FinancialInterval[]).map((k) => (
+                <ToggleButton key={k} value={k} sx={{ textTransform: "none" }}>
+                  {intervalLabel[k]}
+                </ToggleButton>
+              ))}
+            </ToggleButtonGroup>
+          </Stack>
+
+          {finInterval === "day" && (
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mb: 2 }}>
+              <TextField
+                label="Date"
+                type="date"
+                size="small"
+                value={selectedDay}
+                onChange={(e) => setSelectedDay(e.target.value)}
+                InputLabelProps={{ shrink: true }}
+                sx={{ width: { xs: "100%", sm: 180 } }}
+              />
+            </Stack>
+          )}
+
+          {finInterval === "custom" && (
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mb: 2 }}>
+              <TextField
+                label="From"
+                type="date"
+                size="small"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                InputLabelProps={{ shrink: true }}
+                sx={{ width: { xs: "100%", sm: 180 } }}
+              />
+              <TextField
+                label="To"
+                type="date"
+                size="small"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                InputLabelProps={{ shrink: true }}
+                sx={{ width: { xs: "100%", sm: 180 } }}
+              />
+            </Stack>
+          )}
+
+          {finTotals && (
+            <KpiGrid
+              items={[
+                { label: `${finTotalPrefix} revenue`, value: money(finTotals.revenue), color: "success.main" },
+                { label: `${finTotalPrefix} profit`, value: money(finTotals.profit), color: "info.main" },
+                { label: `${finTotalPrefix} expenses`, value: money(finTotals.expenses), color: "error.main" },
+                { label: "Net", value: money(finTotals.net), color: finTotals.net >= 0 ? "primary.main" : "error.main" },
+              ]}
+            />
+          )}
+
+          {finReportQ.isError && (
+            <Alert severity="error" sx={{ mt: 1.5 }}>
+              Could not load financial report for this period.
+            </Alert>
+          )}
+
+          <Box sx={{ mt: 1.5 }}>
+            <DataTable<FinancialReportRow & { id: string }>
+              columns={[
+                { id: "period", label: finInterval === "day" ? "Date" : "Period" },
+                {
+                  id: "revenue",
+                  label: "Revenue",
+                  align: "right",
+                  render: (r) => money(r.revenue),
+                },
+                {
+                  id: "expenses",
+                  label: "Expenses",
+                  align: "right",
+                  render: (r) => money(r.expenses),
+                },
+                {
+                  id: "profit",
+                  label: "Profit",
+                  align: "right",
+                  render: (r) => money(r.profit),
+                },
+                {
+                  id: "net",
+                  label: "Net",
+                  align: "right",
+                  render: (r) => money(r.net),
+                },
+                {
+                  id: "margin",
+                  label: "Margin",
+                  align: "right",
+                  render: (r) => `${Number(r.margin ?? 0).toFixed(1)}%`,
+                },
+              ]}
+              rows={finRows}
+              loading={finReportQ.isLoading}
+              emptyMessage={
+                finInterval === "custom" && (!customStart || !customEnd)
+                  ? "Pick a start and end date for the custom range."
+                  : "No financial activity in this period."
+              }
+            />
+          </Box>
+        </CardContent>
+      </Card>
 
       {predictor && (
         <Card sx={{ mb: 1.5 }}>
