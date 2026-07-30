@@ -23,9 +23,9 @@ ROLE_LABELS = {
 # Module access per role: {role: [allowed modules]}
 ROLE_ACCESS = {
     "admin":     ["dashboard","manager","inventory","sales","crm","expenses","invoices",
-                  "accounts","hr","settings","documents","claims","users","restaurant"],
+                  "accounts","hr","settings","documents","claims","users","restaurant","services"],
     "manager":   ["dashboard","manager","inventory","sales","crm","expenses","invoices",
-                  "accounts","hr","documents","claims","users","restaurant"],
+                  "accounts","hr","documents","claims","users","restaurant","services"],
     "accountant":["dashboard","expenses","invoices","accounts",
                   "documents","claims"],
     "sales":     ["dashboard","sales","crm","invoices","documents","claims","restaurant"],
@@ -130,6 +130,7 @@ class Product:
     stock: int; min_stock: int
     product_type: str = "storable"
     initial_stock: int = 0
+    service_definition: dict = field(default_factory=dict)
     id: int = None
     created_at: datetime = field(default_factory=datetime.now)
 
@@ -142,6 +143,8 @@ class Product:
         if not self.name.strip(): raise ValueError("Name required.")
         if self.price < 0: raise ValueError("Price cannot be negative.")
         if self.stock < 0: raise ValueError("Stock cannot be negative.")
+        if self.service_definition is None:
+            self.service_definition = {}
 
 
 @dataclass
@@ -220,6 +223,7 @@ class Invoice:
     customer_id: Optional[int] = None
     amount_paid: float = 0.0
     affects_business: bool = True
+    public_id: str = ""
     created_by: int = None
     id: int = None
     created_at: datetime = field(default_factory=datetime.now)

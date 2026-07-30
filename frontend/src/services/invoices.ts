@@ -30,6 +30,7 @@ export interface Invoice {
   lines?: InvoiceLine[];
   pdf_path?: string;
   affects_business?: boolean;
+  public_id?: string;
 }
 
 export interface InvoicePage {

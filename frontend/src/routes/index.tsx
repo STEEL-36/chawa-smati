@@ -22,9 +22,11 @@ const UsersPage = lazy(() => import("@/pages/UsersPage"));
 const DocumentsPage = lazy(() => import("@/pages/DocumentsPage"));
 const ClaimsPage = lazy(() => import("@/pages/ClaimsPage"));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
+const ServicesPage = lazy(() => import("@/pages/ServicesPage"));
 const RestaurantPage = lazy(() => import("@/pages/RestaurantPage"));
 const ManagerPage = lazy(() => import("@/pages/ManagerPage"));
 const PublicMenuPage = lazy(() => import("@/pages/PublicMenuPage"));
+const InvoiceVerifyPage = lazy(() => import("@/pages/InvoiceVerifyPage"));
 const LegacyRestaurantOrderRedirect = lazy(() => import("@/pages/LegacyRestaurantOrderRedirect"));
 const ReportsPage = lazy(() => import("@/pages/ReportsPage"));
 const PlatformLoginPage = lazy(() => import("@/pages/platform/PlatformLoginPage"));
@@ -64,6 +66,7 @@ export default function AppRoutes() {
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/onboarding" element={<OnboardingPage />} />
           <Route path="/menu/:orgId/:tableSlug" element={<PublicMenuPage />} />
+          <Route path="/verify/invoice/:orgId/:publicId" element={<InvoiceVerifyPage />} />
           <Route path="/restaurant-order/:orgId/:tableSlug/:token" element={<LegacyRestaurantOrderRedirect />} />
           <Route path="/platform/login" element={<PlatformLoginPage />} />
           <Route element={<PlatformProtectedRoute />}>
@@ -101,6 +104,7 @@ export default function AppRoutes() {
               <Route path="users" element={<UsersPage />} />
               <Route path="documents" element={<DocumentsPage />} />
               <Route path="restaurant" element={<RestaurantPage />} />
+              <Route path="services" element={<ServicesPage />} />
               <Route path="settings" element={<SettingsPage />} />
               <Route path="reports" element={<ReportsPage />} />
             </Route>

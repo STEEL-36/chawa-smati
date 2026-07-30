@@ -386,7 +386,23 @@ def build_onboarding(auth: AuthService,
             return
 
         try:
-            auth.save_profile(name, btype, curr, vat, 30, tz_name)
+            btype_s = (btype or "").strip()
+            ws_mode = None
+            industry = None
+            if btype_s in ("Retail", "Wholesale"):
+                ws_mode = "retail"
+            elif btype_s == "Services":
+                ws_mode = "service"
+                industry = "other"
+            # Restaurant / Food and others: omit workspace_mode (legacy parity)
+            if auth.organization_id is None:
+                auth.create_workspace(
+                    name, btype_s, curr, vat, tz_name, 30,
+                    workspace_mode=ws_mode,
+                    industry=industry,
+                )
+            else:
+                auth.save_profile(name, btype_s, curr, vat, 30, tz_name)
             loading.visible = False
             on_complete()
         except Exception as e:

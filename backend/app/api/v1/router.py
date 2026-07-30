@@ -17,10 +17,12 @@ from backend.app.api.v1 import (
     invoices,
     manager,
     organizations,
+    platform,
     public,
     reports,
     restaurant,
     sales,
+    services_mgmt,
     settings,
     uploads,
     users,
@@ -46,3 +48,5 @@ api_router.include_router(manager.router)
 api_router.include_router(reports.router)
 api_router.include_router(uploads.router)
 api_router.include_router(public.router)
+api_router.include_router(services_mgmt.router)
+api_router.include_router(platform.router)

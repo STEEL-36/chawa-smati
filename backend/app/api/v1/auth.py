@@ -166,6 +166,9 @@ def create_workspace(body: CreateWorkspaceIn, auth: Annotated[AuthService, Depen
             body.vat_percent,
             timezone=body.timezone,
             default_invoice_due_days=body.default_invoice_due_days,
+            workspace_mode=body.workspace_mode,
+            industry=body.industry,
+            inventory_mode=body.inventory_mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

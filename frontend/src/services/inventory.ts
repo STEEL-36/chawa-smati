@@ -9,7 +9,18 @@ export interface Product {
   min_stock: number;
   margin?: number;
   is_low_stock?: boolean;
+  product_type?: "storable" | "service" | string;
+  service_definition?: ServiceDefinition;
 }
+
+export type ServiceDefinition = {
+  required_materials?: Array<{ product_id: number; qty: number }>;
+  optional_materials?: Array<{ product_id: number; qty: number }>;
+  estimated_labour_hours?: number | null;
+  estimated_duration_minutes?: number | null;
+  suggested_technician_ids?: number[];
+  tax_profile?: string | null;
+};
 
 export interface ProductPage {
   items: Product[];
@@ -88,6 +99,16 @@ export async function updateProductPricing(
   payload: { price: number; cost_price?: number },
 ) {
   const { data } = await api.patch(`/inventory/products/${id}/pricing`, payload);
+  return data;
+}
+
+export async function fetchServiceDefinition(id: number) {
+  const { data } = await api.get<ServiceDefinition>(`/inventory/products/${id}/service-definition`);
+  return data;
+}
+
+export async function saveServiceDefinition(id: number, payload: ServiceDefinition) {
+  const { data } = await api.put<ServiceDefinition>(`/inventory/products/${id}/service-definition`, payload);
   return data;
 }
 

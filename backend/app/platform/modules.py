@@ -15,6 +15,7 @@ ERP_MODULES: tuple[str, ...] = (
     "restaurant",
     "documents",
     "reports",
+    "services",
 )
 
 MODULE_LABELS: dict[str, str] = {
@@ -27,6 +28,7 @@ MODULE_LABELS: dict[str, str] = {
     "restaurant": "Restaurant",
     "documents": "Documents",
     "reports": "Reports",
+    "services": "Services",
 }
 
 DEFAULT_MODULES_BY_PLAN: dict[str, list[str]] = {

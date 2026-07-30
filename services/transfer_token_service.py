@@ -145,6 +145,10 @@ class TransferTokenService:
                     prod = db.get(ProductRow, int(pid))
                     if not prod or prod.organization_id != oid:
                         raise ValueError("Product not found in this workspace.")
+                    if (getattr(prod, "product_type", "storable") or "storable") != "storable":
+                        raise ValueError(
+                            f"'{prod.name}' is a service and cannot be included in stock transfers."
+                        )
                     pname = prod.name
                 if not pname:
                     raise ValueError("Product name is required.")
@@ -320,6 +324,10 @@ class TransferTokenService:
                 src = db.query(ProductRow).filter_by(id=int(product_id)).with_for_update().first() if product_id else None
                 if not src or src.organization_id != supplying_oid:
                     raise ValueError(f"Select a valid source product for '{it.product_name}'.")
+                if (getattr(src, "product_type", "storable") or "storable") != "storable":
+                    raise ValueError(
+                        f"'{src.name}' is a service and cannot be transferred as inventory."
+                    )
                 if int(src.stock) < qty:
                     raise ValueError(
                         f"Insufficient stock for '{src.name}'. Available: {src.stock}"

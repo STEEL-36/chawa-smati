@@ -721,6 +721,31 @@ class ERPFoundationTests(unittest.TestCase):
         self.assertEqual(summ2["sales_count"], 1)
         self.assertEqual(inv_svc.get_by_id(p.id).stock, stock_before - 1)
 
+    def test_invoice_verification_qr(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+
+        from services.services import InventoryService, InvoiceService
+        from utils.qr_signing import sign_invoice, verify_invoice, invoice_verify_url
+
+        inv_svc = InventoryService(auth)
+        invoice_svc = InvoiceService(auth)
+        p = inv_svc.add_product("QR SKU", 30.0, 10.0, 20, 1, product_type="storable")
+        inv = invoice_svc.create_invoice("QR Customer")
+        self.assertTrue(inv.public_id)
+        invoice_svc.add_line(inv.id, p.id, p.name, 1, 30.0)
+
+        token = sign_invoice(org_id, inv.public_id)
+        self.assertTrue(verify_invoice(org_id, inv.public_id, token))
+        self.assertFalse(verify_invoice(org_id, inv.public_id, "forged-token"))
+        self.assertFalse(verify_invoice(org_id + 1, inv.public_id, token))
+
+        url = invoice_verify_url(org_id, inv.public_id)
+        self.assertIn(f"/api/v1/public/invoices/{org_id}/{inv.public_id}/view", url)
+        self.assertIn("token=", url)
+
         from database.db import ProductRow, SaleRow, InvoiceRow, InvoicePaymentRow, InventoryMovementRow
         
         self.assertTrue(ProductRow.organization_id.index)
@@ -750,3 +775,121 @@ class ERPFoundationTests(unittest.TestCase):
 
         paged_2 = inv_svc.search_products(query="Bulk", page=2, page_size=5)
         self.assertEqual(len(paged_2.items), 5)
+
+    def test_services_flags_default_false(self):
+        org_id, user_id, email = _seed_org_and_user()
+        from utils.org_settings import get_services_flags, is_services_flag_enabled
+
+        flags = get_services_flags(org_id)
+        self.assertFalse(flags["catalog"])
+        self.assertFalse(flags["job_cards"])
+        self.assertFalse(is_services_flag_enabled(org_id, "catalog"))
+
+    def test_product_create_without_type_defaults_storable(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+        inv_svc = InventoryService(auth)
+        p = inv_svc.add_product("Implicit Storable", 10.0, 4.0, 5, 1)
+        self.assertEqual(p.product_type, "storable")
+
+    def test_low_stock_excludes_services(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+        inv_svc = InventoryService(auth)
+        inv_svc.add_product("Low Part", 10.0, 4.0, 1, 5, product_type="storable")
+        inv_svc.add_product("Labour", 80.0, 0.0, 0, 0, product_type="service")
+        low = inv_svc.get_low_stock()
+        names = {getattr(x, "name", None) or x.get("name") for x in low}
+        self.assertIn("Low Part", names)
+        self.assertNotIn("Labour", names)
+
+    def test_transfer_rejects_service_product(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+        inv_svc = InventoryService(auth)
+        svc_prod = inv_svc.add_product("Install Fee", 50.0, 0.0, 0, 0, product_type="service")
+
+        # Second org as transfer destination
+        with get_session() as db:
+            org2 = OrganizationRow(name="Dest Org", slug=f"dest-{uuid.uuid4().hex[:8]}", business_type="Other")
+            db.add(org2)
+            db.flush()
+            db.commit()
+            dest_id = org2.id
+
+        with self.assertRaises(ValueError):
+            inv_svc.request_inventory_transfer_to_workspace(
+                dest_id, [(svc_prod.id, 1)], note="should fail"
+            )
+
+    def test_update_stock_rejects_service(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+        inv_svc = InventoryService(auth)
+        p = inv_svc.add_product("Consult", 100.0, 0.0, 0, 0, product_type="service")
+        with self.assertRaises(ValueError):
+            inv_svc.update_stock(p.id, 10)
+
+    def test_pos_service_sale_skips_cogs_without_inventory_accounts(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+        inv_svc = InventoryService(auth)
+        sales_svc = SalesService(inv_svc, auth)
+
+        with get_session() as db:
+            from database.db import AccountRow
+            for code, name, atype in [("1000", "Cash", "asset"), ("4000", "Sales", "revenue")]:
+                db.add(AccountRow(organization_id=org_id, code=code, name=name, type=atype))
+            db.commit()
+
+        p = inv_svc.add_product("Hourly Rate", 120.0, 0.0, 0, 0, product_type="service")
+        sale = sales_svc.create_sale(p.id, 2)
+        self.assertEqual(sale.total_revenue, 240.0)
+        self.assertEqual(sale.total_cost, 0.0)
+
+    def test_compensate_failed_sale_skips_service_stock_restore(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+        inv_svc = InventoryService(auth)
+        sales_svc = SalesService(inv_svc, auth)
+        p = inv_svc.add_product("Svc Comp", 40.0, 0.0, 0, 0, product_type="service")
+        # Should not raise / should leave stock at 0
+        sales_svc._compensate_failed_sale(sale_id=999999, product_id=p.id, quantity=3, oid=org_id)
+        with get_session() as db:
+            row = db.get(ProductRow, p.id)
+            self.assertEqual(row.stock, 0)
+
+    def test_job_cards_require_flag(self):
+        org_id, user_id, email = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+        from services.service_job_cards import ServicesFeatureDisabled, ServicesJobCardService
+        from utils.org_settings import set_org_setting
+
+        svc = ServicesJobCardService(auth)
+        with self.assertRaises(ServicesFeatureDisabled):
+            svc.list_job_cards()
+
+        set_org_setting(org_id, "services", {"job_cards": True})
+        created = svc.create_job_card(title="Brake service", customer_name="Ada", status="draft")
+        self.assertEqual(created["title"], "Brake service")
+        self.assertEqual(created["status"], "draft")
+        listed = svc.list_job_cards()
+        self.assertEqual(len(listed), 1)
+        updated = svc.update_job_card(created["id"], status="in_progress")
+        self.assertEqual(updated["status"], "in_progress")
+        self.assertTrue(svc.delete_job_card(created["id"]))
+        self.assertEqual(svc.list_job_cards(), [])

@@ -2,6 +2,8 @@
 
 This runbook covers what to do on the server to run BizTrack in production mode.
 
+For **service-management** feature flags (catalog / job cards) and pilot enablement, see [SERVICE_MANAGEMENT_PILOT.md](SERVICE_MANAGEMENT_PILOT.md).
+
 ### 1) Prepare environment
 
 - Python venv exists and dependencies are installed.

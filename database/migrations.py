@@ -71,6 +71,7 @@ TENANT_TABLES = [
     "crm_view_variants",
     "invoice_payments",
     "inventory_movements",
+    "service_job_cards",
 ]
 
 
@@ -785,6 +786,36 @@ def ensure_invoice_affects_business_column():
             )
 
 
+def ensure_invoice_public_id_column():
+    """Stable public UUID for signed invoice verification QR codes."""
+    with engine.begin() as conn:
+        if not _table_exists(conn, "invoices"):
+            return
+        cols = _table_columns(conn, "invoices")
+        if "public_id" not in cols:
+            conn.execute(
+                text('ALTER TABLE "invoices" ADD COLUMN public_id VARCHAR(36)')
+            )
+        # Unique index — ignore if already present
+        try:
+            if engine.dialect.name == "sqlite":
+                conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_invoices_public_id "
+                        "ON invoices (public_id)"
+                    )
+                )
+            else:
+                conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_invoices_public_id "
+                        "ON invoices (public_id)"
+                    )
+                )
+        except Exception:
+            pass
+
+
 def ensure_company_logo_user_id():
     """Backfill legacy company_logos.user_id for org-scoped logo uploads."""
     with engine.begin() as conn:
@@ -920,12 +951,14 @@ def ensure_performance_indexes():
         ("expenses", "ix_expenses_org_created", "organization_id, created_at"),
         ("invoices", "ix_invoices_org_created", "organization_id, created_at"),
         ("products", "ix_products_org_name", "organization_id, name"),
+        ("products", "ix_products_org_type", "organization_id, product_type"),
         ("background_jobs", "ix_jobs_status_created", "status, created_at"),
         ("journal_lines", "ix_journal_lines_entry", "entry_id"),
         ("journal_lines", "ix_journal_lines_account", "account_id"),
         ("invoice_lines", "ix_invoice_lines_invoice", "invoice_id"),
         ("invoice_lines", "ix_invoice_lines_product", "product_id"),
         ("sales", "ix_sales_product", "product_id"),
+        ("service_job_cards", "ix_service_job_cards_org_status", "organization_id, status"),
     ]
     with engine.begin() as conn:
         for table, idx_name, cols in specs:
@@ -1092,6 +1125,34 @@ def ensure_postgres_rls():
                             SELECT 1 FROM invoices i
                             WHERE i.id = invoice_lines.invoice_id
                             AND i.organization_id = app_current_org_id()
+                        )
+                    )
+                    """
+                )
+            )
+
+        if _table_exists(conn, "service_job_card_lines"):
+            quoted = '"service_job_card_lines"'
+            conn.execute(text(f"ALTER TABLE {quoted} ENABLE ROW LEVEL SECURITY"))
+            conn.execute(text(f"ALTER TABLE {quoted} FORCE ROW LEVEL SECURITY"))
+            conn.execute(text(f'DROP POLICY IF EXISTS tenant_isolation ON {quoted}'))
+            conn.execute(
+                text(
+                    f"""
+                    CREATE POLICY tenant_isolation ON {quoted}
+                    FOR ALL
+                    USING (
+                        EXISTS (
+                            SELECT 1 FROM service_job_cards c
+                            WHERE c.id = service_job_card_lines.job_card_id
+                            AND c.organization_id = app_current_org_id()
+                        )
+                    )
+                    WITH CHECK (
+                        EXISTS (
+                            SELECT 1 FROM service_job_cards c
+                            WHERE c.id = service_job_card_lines.job_card_id
+                            AND c.organization_id = app_current_org_id()
                         )
                     )
                     """
@@ -1366,6 +1427,8 @@ def migrate_erp_foundation():
             if "product_type" not in cols:
                 conn.execute(text('ALTER TABLE "products" ADD COLUMN product_type VARCHAR(50) DEFAULT \'storable\''))
                 conn.execute(text("UPDATE products SET product_type = 'storable' WHERE product_type IS NULL"))
+            if "service_definition_json" not in cols:
+                conn.execute(text('ALTER TABLE "products" ADD COLUMN service_definition_json TEXT DEFAULT \'{}\''))
 
         # 2. invoices column check
         if _table_exists(conn, "invoices"):
@@ -1383,3 +1446,64 @@ def migrate_erp_foundation():
             if "invoice_id" not in cols:
                 conn.execute(text('ALTER TABLE "sales" ADD COLUMN invoice_id INTEGER DEFAULT NULL'))
 
+
+def ensure_product_service_definition_column():
+    """Additive products.service_definition_json for service BOM / labour estimates."""
+    with engine.begin() as conn:
+        if not _table_exists(conn, "products"):
+            return
+        cols = _table_columns(conn, "products")
+        if "service_definition_json" not in cols:
+            conn.execute(text('ALTER TABLE "products" ADD COLUMN service_definition_json TEXT DEFAULT \'{}\''))
+
+
+def ensure_job_card_workflow_column():
+    """Additive service_job_cards.workflow_json for industry process stage/checklist."""
+    with engine.begin() as conn:
+        if not _table_exists(conn, "service_job_cards"):
+            return
+        cols = _table_columns(conn, "service_job_cards")
+        if "workflow_json" not in cols:
+            conn.execute(text('ALTER TABLE "service_job_cards" ADD COLUMN workflow_json TEXT DEFAULT \'{}\''))
+
+
+def ensure_business_platform_tables():
+    """Additive platform capability tables (resources, schedule, approvals, custom fields)."""
+    from database.db import (
+        Base,
+        PlatformApprovalRequestRow,
+        PlatformCustomFieldValueRow,
+        PlatformResourceRow,
+        PlatformScheduledEventRow,
+    )
+
+    _ = (
+        PlatformResourceRow,
+        PlatformScheduledEventRow,
+        PlatformApprovalRequestRow,
+        PlatformCustomFieldValueRow,
+    )
+    Base.metadata.create_all(
+        bind=engine,
+        tables=[
+            PlatformResourceRow.__table__,
+            PlatformScheduledEventRow.__table__,
+            PlatformApprovalRequestRow.__table__,
+            PlatformCustomFieldValueRow.__table__,
+        ],
+    )
+
+
+def ensure_service_job_card_tables():
+    """Additive create for service job card tables (no drops/renames)."""
+    from database.db import Base, ServiceJobCardLineRow, ServiceJobCardRow
+
+    # Touch model refs so metadata includes them even if import order changes.
+    _ = (ServiceJobCardRow, ServiceJobCardLineRow)
+    Base.metadata.create_all(
+        bind=engine,
+        tables=[
+            ServiceJobCardRow.__table__,
+            ServiceJobCardLineRow.__table__,
+        ],
+    )

@@ -12,8 +12,9 @@ import {
   dispatchTransfer, fetchOutgoingTransfers, fetchProducts,
   fetchTransferCapabilities, fetchTransferHistory, fetchTransferReports, Product,
   generateTransferToken, receiveTransfer, TransferRequest, updateProduct, updateProductPricing, updateStock,
-  validateTransferToken, validateReceiveToken,
+  validateTransferToken, validateReceiveToken, saveServiceDefinition,
 } from "@/services/inventory";
+import { fetchServicesFlags, fetchWorkspaceConfig } from "@/services/settings";
 import { apiErrorMessage, formatDate, formatMoney } from "@/utils/format";
 import { invalidateAfterInventory } from "@/utils/queryInvalidation";
 
@@ -40,11 +41,54 @@ export default function InventoryPage() {
   const [stockDlg, setStockDlg] = useState<{ id: number; stock: number } | null>(null);
   /** Draft sell/cost prices keyed by product id — saved only when user clicks Save. */
   const [priceDrafts, setPriceDrafts] = useState<Record<number, { price: string; cost_price: string }>>({});
-  const [form, setForm] = useState({ name: "", price: 0, cost_price: 0, stock: 0, min_stock: 5 });
+  const [form, setForm] = useState({
+    name: "",
+    price: 0,
+    cost_price: 0,
+    stock: 0,
+    min_stock: 5,
+    product_type: "storable" as "storable" | "service",
+    estimated_duration_minutes: "" as string,
+    estimated_labour_hours: "" as string,
+    required_materials_csv: "" as string,
+  });
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
+
+  const servicesFlagsQ = useQuery({
+    queryKey: ["settings", "services"],
+    queryFn: fetchServicesFlags,
+  });
+  const workspaceQ = useQuery({
+    queryKey: ["settings", "workspace"],
+    queryFn: fetchWorkspaceConfig,
+  });
+  const catalogEnabled = Boolean(servicesFlagsQ.data?.catalog);
+  const inventoryMode = String(workspaceQ.data?.inventory_mode || "sales");
+  const termInv = String(workspaceQ.data?.terminology?.inventory || "");
+  const termProduct = String(workspaceQ.data?.terminology?.product || "Product");
+  const termProducts = String(workspaceQ.data?.terminology?.product_plural || "Products");
+  const showPurchasing = workspaceQ.data?.workflow?.show_purchasing_widgets !== false
+    && inventoryMode !== "none";
+  const showWarehouse = Boolean(workspaceQ.data?.workflow?.show_warehouse_complexity)
+    || inventoryMode === "sales";
+  const invTitle =
+    termInv
+    || (inventoryMode === "internal"
+      ? "Parts & Consumables"
+      : inventoryMode === "none"
+        ? "Catalog"
+        : "Inventory");
+  const invFormTitle =
+    inventoryMode === "internal"
+      ? `Add / Edit ${termProduct} or Service`
+      : `Add / Edit ${termProduct}`;
+  const invListTitle =
+    inventoryMode === "internal" ? `All ${termProducts} & Services` : `All ${termProducts}`;
+  const storableTypeLabel =
+    inventoryMode === "internal" ? `${termProduct} / Consumable (stocked)` : "Storable (inventory)";
 
   // Debounce typing so we don't hit the API on every keystroke
   useEffect(() => {
@@ -97,13 +141,18 @@ export default function InventoryPage() {
   const capQ = useQuery({ queryKey: ["inventory", "transfers", "capabilities"], queryFn: fetchTransferCapabilities });
 
   const caps = capQ.data ?? {};
-  const showXfer = caps.can_request_stock || caps.can_transfer_inventory || caps.can_receive_transfers || caps.can_view_reports;
+  const showXfer = (caps.can_request_stock || caps.can_transfer_inventory || caps.can_receive_transfers || caps.can_view_reports)
+    && showPurchasing
+    && showWarehouse;
 
   const xferProductsQ = useQuery({
     queryKey: ["inventory", "products", "transfer-picker"],
     queryFn: () => fetchProducts(1, 200),
     enabled: showXfer,
   });
+  const storableXferProducts = (xferProductsQ.data?.items ?? []).filter(
+    (p) => (p.product_type || "storable") !== "service",
+  );
 
   const invalidateAll = () => { invalidateAfterInventory(qc); };
   const invalidateXfer = () => {
@@ -113,13 +162,65 @@ export default function InventoryPage() {
 
   const clearForm = () => {
     setEditingId(null);
-    setForm({ name: "", price: 0, cost_price: 0, stock: 0, min_stock: 5 });
+    setForm({
+      name: "", price: 0, cost_price: 0, stock: 0, min_stock: 5, product_type: "storable",
+      estimated_duration_minutes: "", estimated_labour_hours: "", required_materials_csv: "",
+    });
     setError("");
     setSuccess("");
   };
 
+  const parseMaterialsCsv = (csv: string) =>
+    csv
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const [idStr, qtyStr] = part.split(":").map((s) => s.trim());
+        const product_id = Number(idStr);
+        const qty = Number(qtyStr || 1);
+        if (!product_id || Number.isNaN(product_id) || Number.isNaN(qty) || qty <= 0) return null;
+        return { product_id, qty };
+      })
+      .filter(Boolean) as Array<{ product_id: number; qty: number }>;
+
   const saveMut = useMutation({
-    mutationFn: () => editingId ? updateProduct(editingId, form) : createProduct(form),
+    mutationFn: async () => {
+      const payload = catalogEnabled
+        ? {
+            name: form.name,
+            price: form.price,
+            cost_price: form.cost_price,
+            stock: form.product_type === "service" ? 0 : form.stock,
+            min_stock: form.product_type === "service" ? 0 : form.min_stock,
+            product_type: form.product_type,
+          }
+        : {
+            name: form.name,
+            price: form.price,
+            cost_price: form.cost_price,
+            stock: form.stock,
+            min_stock: form.min_stock,
+          };
+      const saved = editingId
+        ? await updateProduct(editingId, payload)
+        : await createProduct(payload);
+      if (catalogEnabled && form.product_type === "service" && saved?.id) {
+        await saveServiceDefinition(saved.id, {
+          required_materials: parseMaterialsCsv(form.required_materials_csv),
+          optional_materials: [],
+          estimated_duration_minutes: form.estimated_duration_minutes
+            ? Number(form.estimated_duration_minutes)
+            : null,
+          estimated_labour_hours: form.estimated_labour_hours
+            ? Number(form.estimated_labour_hours)
+            : null,
+          suggested_technician_ids: [],
+          tax_profile: null,
+        });
+      }
+      return saved;
+    },
     onSuccess: () => { invalidateAll(); setSuccess(editingId ? "Product updated." : "Product added."); clearForm(); },
     onError: (e) => setError(apiErrorMessage(e)),
   });
@@ -289,7 +390,23 @@ export default function InventoryPage() {
 
   const startEdit = (p: Product) => {
     setEditingId(p.id ?? null);
-    setForm({ name: p.name, price: p.price, cost_price: p.cost_price ?? 0, stock: p.stock, min_stock: p.min_stock ?? 5 });
+    const def = p.service_definition || {};
+    const mats = (def.required_materials || [])
+      .map((m) => `${m.product_id}:${m.qty}`)
+      .join(", ");
+    setForm({
+      name: p.name,
+      price: p.price,
+      cost_price: p.cost_price ?? 0,
+      stock: p.stock,
+      min_stock: p.min_stock ?? 5,
+      product_type: (p.product_type === "service" ? "service" : "storable"),
+      estimated_duration_minutes: def.estimated_duration_minutes != null
+        ? String(def.estimated_duration_minutes) : "",
+      estimated_labour_hours: def.estimated_labour_hours != null
+        ? String(def.estimated_labour_hours) : "",
+      required_materials_csv: mats,
+    });
     setSuccess(`Editing: ${p.name}`);
     setError("");
   };
@@ -302,9 +419,9 @@ export default function InventoryPage() {
 
   return (
     <div>
-      <PageHeader title="Inventory" />
+      <PageHeader title={invTitle} />
 
-      <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>Add / Edit Product</Typography>
+      <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>{invFormTitle}</Typography>
       <Divider sx={{ mb: 2 }} />
       <Box sx={{ p: 2, border: 1, borderColor: "divider", borderRadius: 2, mb: 3 }}>
         <Stack spacing={2}>
@@ -329,7 +446,27 @@ export default function InventoryPage() {
               onChange={(e) => setForm({ ...form, cost_price: +e.target.value })}
               sx={{ width: { xs: "100%", sm: 140 } }}
             />
+            {catalogEnabled && (
+              <TextField
+                select
+                label="Type"
+                value={form.product_type}
+                onChange={(e) => {
+                  const product_type = e.target.value as "storable" | "service";
+                  setForm({
+                    ...form,
+                    product_type,
+                    ...(product_type === "service" ? { stock: 0, min_stock: 0 } : {}),
+                  });
+                }}
+                sx={{ width: { xs: "100%", sm: 160 } }}
+              >
+                <MenuItem value="storable">{storableTypeLabel}</MenuItem>
+                <MenuItem value="service">Service (no stock)</MenuItem>
+              </TextField>
+            )}
           </Stack>
+          {(!catalogEnabled || form.product_type === "storable") && (
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2} flexWrap="wrap">
             <TextField
               label="Stock"
@@ -346,6 +483,38 @@ export default function InventoryPage() {
               sx={{ width: { xs: "100%", sm: 140 } }}
             />
           </Stack>
+          )}
+          {catalogEnabled && form.product_type === "service" && (
+            <Stack spacing={1.5}>
+              <Typography variant="caption" color="text.secondary">
+                Service items do not affect inventory stock or reorder alerts.
+                Required materials (internal inventory mode) are consumed when the service is sold.
+              </Typography>
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={2} flexWrap="wrap">
+                <TextField
+                  label="Est. duration (min)"
+                  type="number"
+                  value={form.estimated_duration_minutes}
+                  onChange={(e) => setForm({ ...form, estimated_duration_minutes: e.target.value })}
+                  sx={{ width: { xs: "100%", sm: 160 } }}
+                />
+                <TextField
+                  label="Est. labour (hours)"
+                  type="number"
+                  value={form.estimated_labour_hours}
+                  onChange={(e) => setForm({ ...form, estimated_labour_hours: e.target.value })}
+                  sx={{ width: { xs: "100%", sm: 160 } }}
+                />
+              </Stack>
+              <TextField
+                label="Required materials (productId:qty, …)"
+                value={form.required_materials_csv}
+                onChange={(e) => setForm({ ...form, required_materials_csv: e.target.value })}
+                helperText="Storable product IDs only. Example: 12:2, 15:1"
+                fullWidth
+              />
+            </Stack>
+          )}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ xs: "stretch", sm: "center" }} flexWrap="wrap">
             <Button
               variant="contained"
@@ -384,7 +553,7 @@ export default function InventoryPage() {
                   <Stack direction="row" spacing={2} flexWrap="wrap">
                     <TextField select label="Requested product" value={reqForm.product_id} onChange={(e) => setReqForm({ ...reqForm, product_id: e.target.value })} sx={{ minWidth: 200, flex: 1 }}>
                       <MenuItem value="custom_item"><em>Other / Custom Product...</em></MenuItem>
-                      {(xferProductsQ.data?.items ?? []).map((p) => (
+                      {storableXferProducts.map((p) => (
                         <MenuItem key={p.id} value={String(p.id)}>{p.name}</MenuItem>
                       ))}
                     </TextField>
@@ -448,7 +617,7 @@ export default function InventoryPage() {
                         <Stack key={it.id} direction="row" spacing={1} sx={{ mb: 1 }} flexWrap="wrap">
                           <Typography variant="body2" sx={{ minWidth: 120 }}>{it.product_name} (need {it.requested_quantity - it.dispatched_quantity})</Typography>
                           <TextField select label="Your product" size="small" value={dispatchLines[it.id]?.product_id || ""} onChange={(e) => setDispatchLines({ ...dispatchLines, [it.id]: { ...dispatchLines[it.id], product_id: e.target.value } })} sx={{ minWidth: 160 }}>
-                            {(xferProductsQ.data?.items ?? []).map((p) => (
+                            {storableXferProducts.map((p) => (
                               <MenuItem key={p.id} value={String(p.id)}>{p.name} (stock: {p.stock})</MenuItem>
                             ))}
                           </TextField>
@@ -569,7 +738,7 @@ export default function InventoryPage() {
       <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1, mt: 2 }} flexWrap="wrap">
         <Stack direction="row" alignItems="center" spacing={1} sx={{ cursor: "pointer", userSelect: "none", flex: 1, minWidth: 180 }} onClick={() => toggleSection("products")}>
           {collapsedSections.products ? <KeyboardArrowDownIcon sx={{ color: "text.secondary" }} /> : <KeyboardArrowUpIcon sx={{ color: "text.secondary" }} />}
-          <Typography variant="subtitle1" fontWeight={700}>All Products</Typography>
+          <Typography variant="subtitle1" fontWeight={700}>{invListTitle}</Typography>
         </Stack>
       </Stack>
       <Divider sx={{ mb: 2 }} />
@@ -652,8 +821,12 @@ export default function InventoryPage() {
                 />
               ),
             },
-            { id: "stock", label: "Stock", align: "right", render: (r) => <Chip size="small" label={r.stock} color={r.is_low_stock ? "warning" : "default"} /> },
-            { id: "min_stock", label: "Min", align: "right" },
+            { id: "stock", label: "Stock", align: "right", render: (r) => (
+              catalogEnabled && r.product_type === "service"
+                ? <Chip size="small" label="Service" variant="outlined" color="info" />
+                : <Chip size="small" label={r.stock} color={r.is_low_stock ? "warning" : "default"} />
+            ) },
+            { id: "min_stock", label: "Min", align: "right", render: (r) => (catalogEnabled && r.product_type === "service" ? "—" : String(r.min_stock ?? "")) },
             {
               id: "actions", label: "", align: "right",
               render: (r) => (
@@ -668,7 +841,9 @@ export default function InventoryPage() {
                     Save price
                   </Button>
                   <Button size="small" onClick={() => startEdit(r)}>Edit</Button>
-                  <Button size="small" onClick={() => setStockDlg({ id: r.id!, stock: r.stock })}>Stock</Button>
+                  {!(catalogEnabled && r.product_type === "service") && (
+                    <Button size="small" onClick={() => setStockDlg({ id: r.id!, stock: r.stock })}>Stock</Button>
+                  )}
                   <Button size="small" color="error" onClick={() => r.id && deleteMut.mutate(r.id)}>Delete</Button>
                 </Stack>
               ),
@@ -683,9 +858,14 @@ export default function InventoryPage() {
           onPageChange={setPage}
           onPageSizeChange={(s) => { setPageSize(s); setPage(0); }}
           groupBy={{
-            getKey: (r) => (r.is_low_stock || (r.min_stock != null && r.stock <= Number(r.min_stock))) ? "low_stock" : "in_stock",
-            getLabel: (k) => (k === "low_stock" ? "Low stock" : "In stock"),
-            order: ["low_stock", "in_stock"],
+            getKey: (r) =>
+              catalogEnabled && r.product_type === "service"
+                ? "service"
+                : (r.is_low_stock || (r.min_stock != null && r.stock <= Number(r.min_stock)))
+                  ? "low_stock"
+                  : "in_stock",
+            getLabel: (k) => (k === "service" ? "Services" : k === "low_stock" ? "Low stock" : "In stock"),
+            order: ["low_stock", "in_stock", "service"],
           }}
         />
         </>

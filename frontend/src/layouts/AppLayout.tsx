@@ -20,12 +20,15 @@ import ManageAccountsOutlinedIcon from "@mui/icons-material/ManageAccountsOutlin
 import FolderOutlinedIcon from "@mui/icons-material/FolderOutlined";
 import RestaurantMenuOutlinedIcon from "@mui/icons-material/RestaurantMenuOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
+import HandymanOutlinedIcon from "@mui/icons-material/HandymanOutlined";
 import LogoutIcon from "@mui/icons-material/Logout";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
 import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
 import AppsIcon from "@mui/icons-material/Apps";
 import { useState, ReactElement } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { switchOrganization } from "@/services/auth";
+import { fetchServicesFlags, fetchWorkspaceConfig } from "@/services/settings";
 import { useAuthStore } from "@/store/authStore";
 import { useThemeMode } from "@/contexts/ThemeContext";
 import { SHELL_SIDEBAR_WIDTH, light, dark } from "@/theme";
@@ -37,13 +40,18 @@ const NAV: Array<{
   icon: ReactElement;
   module: string;
   mobileKey?: string;
+  /** When set, nav item is shown only if this services.* flag is true. */
+  servicesFlag?: string;
+  /** Hide when workspace inventory_mode is none (service businesses without stock). */
+  hideWhenNoInventory?: boolean;
 }> = [
   { path: "/app/dashboard", label: "Dashboard", icon: <DashboardOutlinedIcon fontSize="small" />, module: "dashboard", mobileKey: "dashboard" },
   { path: "/app/manager", label: "Manager Ops", icon: <AdminPanelSettingsOutlinedIcon fontSize="small" />, module: "manager" },
-  { path: "/app/inventory", label: "Inventory", icon: <Inventory2OutlinedIcon fontSize="small" />, module: "inventory", mobileKey: "inventory" },
+  { path: "/app/inventory", label: "Inventory", icon: <Inventory2OutlinedIcon fontSize="small" />, module: "inventory", mobileKey: "inventory", hideWhenNoInventory: true },
   // Restaurant Ops is inserted after Inventory when workspace is restaurant (main.py insert(3)).
   { path: "/app/restaurant", label: "Restaurant Ops", icon: <RestaurantMenuOutlinedIcon fontSize="small" />, module: "restaurant" },
   { path: "/app/sales", label: "Sales", icon: <PointOfSaleOutlinedIcon fontSize="small" />, module: "sales", mobileKey: "sales" },
+  { path: "/app/services", label: "Services", icon: <HandymanOutlinedIcon fontSize="small" />, module: "services", servicesFlag: "job_cards" },
   { path: "/app/crm", label: "CRM", icon: <SupervisedUserCircleOutlinedIcon fontSize="small" />, module: "crm" },
   { path: "/app/expenses", label: "Expenses", icon: <ReceiptLongOutlinedIcon fontSize="small" />, module: "expenses" },
   { path: "/app/invoices", label: "Invoices", icon: <DescriptionOutlinedIcon fontSize="small" />, module: "invoices" },
@@ -79,6 +87,27 @@ export default function AppLayout() {
   const { mode, toggle } = useThemeMode();
   const tokens = mode === "dark" ? dark : light;
 
+  const servicesFlagsQ = useQuery({
+    queryKey: ["settings", "services"],
+    queryFn: fetchServicesFlags,
+    staleTime: 60_000,
+  });
+  const workspaceQ = useQuery({
+    queryKey: ["settings", "workspace"],
+    queryFn: fetchWorkspaceConfig,
+    staleTime: 60_000,
+  });
+  const servicesFlags = servicesFlagsQ.data ?? {};
+  const inventoryMode = String(workspaceQ.data?.inventory_mode || "sales");
+  const hideInventoryNav = inventoryMode === "none";
+  const navPack = workspaceQ.data?.nav || { hide: [], order_boost: [], labels: {} };
+  const navHide = new Set((navPack.hide || []).map(String));
+  const navLabels = navPack.labels || {};
+  const navBoost = (navPack.order_boost || []).map(String);
+  const termInventory = String(
+    workspaceQ.data?.terminology?.inventory || navLabels.inventory || "Inventory",
+  );
+
   const isRestaurant = (() => {
     const bt = String(profile?.business_type ?? "").trim().toLowerCase();
     return ["restaurant / food", "restaurant", "food", "food service"].includes(bt)
@@ -98,13 +127,32 @@ export default function AppLayout() {
     ? role.replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase())
     : "User";
 
-  const visibleNav = NAV.filter((item) => {
-    if (!canAccess(item.module)) return false;
-    if (item.module === "restaurant" && !isRestaurant) return false;
-    return true;
-  });
+  const visibleNav = (() => {
+    const filtered = NAV.filter((item) => {
+      if (!canAccess(item.module)) return false;
+      if (item.module === "restaurant" && !isRestaurant) return false;
+      if (item.servicesFlag && !Boolean((servicesFlags as Record<string, boolean>)[item.servicesFlag])) {
+        return false;
+      }
+      if (item.hideWhenNoInventory && hideInventoryNav) return false;
+      if (navHide.has(item.module)) return false;
+      return true;
+    });
+    if (!navBoost.length) return filtered;
+    const boostRank = (mod: string) => {
+      const i = navBoost.indexOf(mod);
+      return i >= 0 ? i : navBoost.length + 50;
+    };
+    return [...filtered].sort((a, b) => {
+      const da = boostRank(a.module) - boostRank(b.module);
+      if (da !== 0) return da;
+      return filtered.indexOf(a) - filtered.indexOf(b);
+    });
+  })();
   const mobileTabs = MOBILE_TABS.filter(
     (t) => t.key === "more" || visibleNav.some((n) => n.mobileKey === t.key),
+  ).map((t) =>
+    t.key === "inventory" ? { ...t, label: termInventory } : t,
   );
 
   const mobileIndex = (() => {
@@ -180,7 +228,11 @@ export default function AppLayout() {
                 {item.icon}
               </ListItemIcon>
               <ListItemText
-                primary={item.label}
+                primary={
+                  item.module === "inventory"
+                    ? (navLabels.inventory || termInventory || item.label)
+                    : (navLabels[item.module] || item.label)
+                }
                 primaryTypographyProps={{
                   fontSize: 13,
                   fontWeight: selected ? 600 : 400,

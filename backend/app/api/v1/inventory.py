@@ -21,7 +21,19 @@ class ProductIn(BaseModel):
     cost_price: float = Field(ge=0, default=0)
     stock: float = Field(ge=0, default=0)
     min_stock: float = Field(ge=0, default=0)
-    product_type: str = Field(default="storable")
+    # Optional so clients that omit it keep backward-compatible create (storable)
+    # and updates that omit it do not overwrite an existing product_type.
+    product_type: str | None = None
+
+
+class ServiceDefinitionIn(BaseModel):
+    """Optional materials BOM + labour estimates for service catalog items."""
+    required_materials: list[dict] | None = None
+    optional_materials: list[dict] | None = None
+    estimated_labour_hours: float | None = None
+    estimated_duration_minutes: float | None = None
+    suggested_technician_ids: list[int] | None = None
+    tax_profile: str | None = None
 
 
 class TransferIn(BaseModel):
@@ -66,7 +78,13 @@ def list_products(
 @router.post("/products")
 def add_product(body: ProductIn, svc: Annotated[InventoryService, Depends(get_inventory_service)]):
     return api_call(
-        svc.add_product, body.name, body.price, body.cost_price, body.stock, body.min_stock, body.product_type
+        svc.add_product,
+        body.name,
+        body.price,
+        body.cost_price,
+        body.stock,
+        body.min_stock,
+        body.product_type or "storable",
     )
 
 
@@ -86,6 +104,23 @@ def update_product(
         min_stock=body.min_stock,
         product_type=body.product_type,
     )
+
+
+@router.get("/products/{product_id}/service-definition")
+def get_service_definition(
+    product_id: int,
+    svc: Annotated[InventoryService, Depends(get_inventory_service)],
+):
+    return api_call(svc.get_service_definition, product_id)
+
+
+@router.put("/products/{product_id}/service-definition")
+def put_service_definition(
+    product_id: int,
+    body: ServiceDefinitionIn,
+    svc: Annotated[InventoryService, Depends(get_inventory_service)],
+):
+    return api_call(svc.set_service_definition, product_id, body.model_dump())
 
 
 @router.patch("/products/{product_id}/stock")

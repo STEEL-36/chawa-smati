@@ -73,6 +73,25 @@ class LogoFromSessionIn(BaseModel):
     token: str
 
 
+class ServicesFlagsIn(BaseModel):
+    """Additive feature flags for service management. Omitted keys are left unchanged."""
+    catalog: bool | None = None
+    job_cards: bool | None = None
+    appointments: bool | None = None
+    contracts: bool | None = None
+    field_service: bool | None = None
+    recurring: bool | None = None
+    warranty: bool | None = None
+
+
+class WorkspaceConfigIn(BaseModel):
+    """Adaptive workspace. Omitted keys left unchanged on PUT; apply_template re-runs flag presets."""
+    mode: str | None = None
+    industry: str | None = None
+    inventory_mode: str | None = None
+    apply_template: bool = True
+
+
 @router.get("/branding")
 def get_branding(auth: Annotated[AuthService, Depends(require_module("settings"))]):
     oid = auth.organization_id
@@ -191,3 +210,95 @@ def set_routing(
         return svc.set_routing(body.from_role, body.to_role)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/services")
+def get_services_flags_api(auth: Annotated[AuthService, Depends(get_current_auth)]):
+    """Feature flags for service management (defaults all false). Readable by any authed user."""
+    oid = auth.organization_id
+    if not oid:
+        raise HTTPException(status_code=400, detail="No workspace selected")
+    from utils.org_settings import get_services_flags
+
+    return get_services_flags(oid)
+
+
+@router.put("/services")
+def update_services_flags(
+    body: ServicesFlagsIn,
+    auth: Annotated[AuthService, Depends(require_module("settings"))],
+):
+    """Admin/settings: enable or disable service-management flags (additive)."""
+    oid = auth.organization_id
+    if not oid:
+        raise HTTPException(status_code=400, detail="No workspace selected")
+    role = str(getattr(auth.current_user, "role", "") or "").lower()
+    if role != "admin":
+        raise HTTPException(status_code=403, detail="Only workspace admins can change service flags.")
+    from utils.org_settings import get_services_flags, set_org_setting
+
+    patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    if patch:
+        set_org_setting(oid, "services", patch)
+    return get_services_flags(oid)
+
+
+@router.get("/workspace")
+def get_workspace_config_api(auth: Annotated[AuthService, Depends(get_current_auth)]):
+    """Adaptive workspace config (defaults to retail when unset). Readable by any authed user."""
+    oid = auth.organization_id
+    if not oid:
+        raise HTTPException(status_code=400, detail="No workspace selected")
+    from utils.org_settings import workspace_api_payload
+
+    return workspace_api_payload(oid)
+
+
+@router.put("/workspace")
+def update_workspace_config(
+    body: WorkspaceConfigIn,
+    auth: Annotated[AuthService, Depends(require_module("settings"))],
+):
+    """Admin: update workspace mode / industry / inventory_mode (opt-in)."""
+    oid = auth.organization_id
+    if not oid:
+        raise HTTPException(status_code=400, detail="No workspace selected")
+    role = str(getattr(auth.current_user, "role", "") or "").lower()
+    if role != "admin":
+        raise HTTPException(status_code=403, detail="Only workspace admins can change workspace config.")
+    from utils.org_settings import (
+        WORKSPACE_MODES,
+        apply_workspace_template,
+        get_workspace_config,
+        set_org_setting,
+        workspace_api_payload,
+    )
+
+    current = get_workspace_config(oid)
+    mode = body.mode if body.mode is not None else current.get("mode")
+    industry = body.industry if body.industry is not None else current.get("industry")
+    inventory_mode = (
+        body.inventory_mode if body.inventory_mode is not None else current.get("inventory_mode")
+    )
+    if mode and str(mode).strip().lower() not in WORKSPACE_MODES:
+        raise HTTPException(status_code=400, detail="Invalid workspace mode.")
+    if body.apply_template:
+        apply_workspace_template(
+            oid,
+            str(mode or "retail"),
+            industry,
+            source="admin",
+            inventory_mode=inventory_mode,
+        )
+    else:
+        set_org_setting(
+            oid,
+            "workspace",
+            {
+                "mode": mode,
+                "industry": industry,
+                "inventory_mode": inventory_mode,
+                "source": "admin",
+            },
+        )
+    return workspace_api_payload(oid)

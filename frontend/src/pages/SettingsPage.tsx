@@ -11,8 +11,10 @@ import BrandingPreview from "@/components/settings/BrandingPreview";
 import { BRANDING_PRESETS } from "@/constants/brandingPresets";
 import {
   fetchBranding, fetchClaimRouting, fetchLogo, fetchMfaStatus, fetchProfile,
-  saveBranding, saveLogoFromSession, saveProfile, setClaimRouting, disableMfa,
+  fetchServicesFlags, fetchWorkspaceConfig, saveBranding, saveLogoFromSession, saveProfile,
+  saveServicesFlags, saveWorkspaceConfig, setClaimRouting, disableMfa,
 } from "@/services/settings";
+import PlatformStudio from "@/components/settings/PlatformStudio";
 import { createUser, fetchExpenseLimits, fetchUsers, resetUserPassword, setExpenseLimit, toggleUserActive, updateUserRole } from "@/services/users";
 import { api } from "@/services/api";
 import { login } from "@/services/auth";
@@ -41,9 +43,35 @@ export default function SettingsPage() {
   const profileQ = useQuery({ queryKey: ["settings", "profile"], queryFn: fetchProfile });
   const mfaQ = useQuery({ queryKey: ["settings", "mfa"], queryFn: fetchMfaStatus });
   const routingQ = useQuery({ queryKey: ["settings", "routing"], queryFn: fetchClaimRouting });
+  const servicesFlagsQ = useQuery({
+    queryKey: ["settings", "services"],
+    queryFn: fetchServicesFlags,
+    enabled: isAdmin,
+  });
+  const workspaceQ = useQuery({
+    queryKey: ["settings", "workspace"],
+    queryFn: fetchWorkspaceConfig,
+    enabled: isAdmin,
+  });
   const limitsQ = useQuery({ queryKey: ["users", "limits"], queryFn: fetchExpenseLimits });
   const usersQ = useQuery({ queryKey: ["users"], queryFn: fetchUsers });
   const [logoMsg, setLogoMsg] = useState("");
+  const [servicesMsg, setServicesMsg] = useState("");
+  const [workspaceMsg, setWorkspaceMsg] = useState("");
+  const [servicesForm, setServicesForm] = useState({
+    catalog: false,
+    job_cards: false,
+    appointments: false,
+    contracts: false,
+    field_service: false,
+    recurring: false,
+    warranty: false,
+  });
+  const [workspaceForm, setWorkspaceForm] = useState({
+    mode: "retail",
+    industry: "",
+    inventory_mode: "sales",
+  });
 
   const [form, setForm] = useState({
     brand_name: "", legal_name: "", tax_id: "", tagline: "", industry: "other",
@@ -75,6 +103,18 @@ export default function SettingsPage() {
   useEffect(() => {
     if (profileQ.data) setProfile((prev) => ({ ...prev, ...(profileQ.data as object) }));
   }, [profileQ.data]);
+  useEffect(() => {
+    if (servicesFlagsQ.data) setServicesForm((prev) => ({ ...prev, ...servicesFlagsQ.data }));
+  }, [servicesFlagsQ.data]);
+  useEffect(() => {
+    if (workspaceQ.data) {
+      setWorkspaceForm({
+        mode: String(workspaceQ.data.mode || "retail"),
+        industry: String(workspaceQ.data.industry || ""),
+        inventory_mode: String(workspaceQ.data.inventory_mode || "sales"),
+      });
+    }
+  }, [workspaceQ.data]);
 
   const saveMut = useMutation({
     mutationFn: () => saveBranding(form),
@@ -458,6 +498,188 @@ export default function SettingsPage() {
         </Stack>
       ),
     },
+    ...(isAdmin
+      ? [
+          {
+            id: "workspace",
+            label: "Workspace",
+            content: (
+              <Stack spacing={2} maxWidth={560}>
+                <Typography variant="body2" color="text.secondary">
+                  Existing tenants default to Retail. Changing this applies service feature presets
+                  for this workspace only.
+                </Typography>
+                {(workspaceQ.data?.recommendations || []).length > 0 && (
+                  <Alert severity="info" sx={{ py: 0.5 }}>
+                    <Typography variant="caption" component="div" fontWeight={600} sx={{ mb: 0.5 }}>
+                      Template guidance
+                    </Typography>
+                    <Box component="ul" sx={{ m: 0, pl: 2 }}>
+                      {(workspaceQ.data?.recommendations || []).slice(0, 4).map((r) => (
+                        <li key={r}><Typography variant="caption">{r}</Typography></li>
+                      ))}
+                    </Box>
+                  </Alert>
+                )}
+                {Boolean(workspaceQ.data?.process?.enabled) && (
+                  <Alert severity="success" sx={{ py: 0.5 }}>
+                    <Typography variant="caption" component="div" fontWeight={600} sx={{ mb: 0.5 }}>
+                      {String(workspaceQ.data?.process?.label || "Industry workflow")}
+                    </Typography>
+                    <Typography variant="caption">
+                      {(workspaceQ.data?.process?.stages || [])
+                        .map((s) => s.label)
+                        .join(" → ") || "Configuration-driven process"}
+                    </Typography>
+                  </Alert>
+                )}
+                <TextField
+                  select
+                  label="Workspace mode"
+                  value={workspaceForm.mode}
+                  onChange={(e) => setWorkspaceForm({ ...workspaceForm, mode: e.target.value })}
+                  fullWidth
+                  size="small"
+                >
+                  <MenuItem value="retail">Retail / Wholesale</MenuItem>
+                  <MenuItem value="service">Service Business</MenuItem>
+                  <MenuItem value="hybrid">Hybrid Business</MenuItem>
+                </TextField>
+                {(workspaceForm.mode === "service" || workspaceForm.mode === "hybrid") && (
+                  <TextField
+                    select
+                    label="Industry template"
+                    value={workspaceForm.industry}
+                    onChange={(e) => setWorkspaceForm({ ...workspaceForm, industry: e.target.value })}
+                    fullWidth
+                    size="small"
+                  >
+                    {Object.entries(workspaceQ.data?.industry_labels || {
+                      garage: "Garage", consultancy: "Consultancy", other: "Other",
+                    }).map(([k, label]) => (
+                      <MenuItem key={k} value={k}>{label}</MenuItem>
+                    ))}
+                  </TextField>
+                )}
+                <TextField
+                  select
+                  label="Inventory mode"
+                  value={workspaceForm.inventory_mode}
+                  onChange={(e) => setWorkspaceForm({ ...workspaceForm, inventory_mode: e.target.value })}
+                  fullWidth
+                  size="small"
+                  helperText="Sales = customer stock. Internal = parts for services. None = hide inventory nav."
+                >
+                  <MenuItem value="sales">Sales inventory</MenuItem>
+                  <MenuItem value="internal">Internal consumption</MenuItem>
+                  <MenuItem value="none">No inventory</MenuItem>
+                </TextField>
+                <Button
+                  variant="contained"
+                  onClick={async () => {
+                    try {
+                      const data = await saveWorkspaceConfig({
+                        mode: workspaceForm.mode,
+                        industry: workspaceForm.industry || null,
+                        inventory_mode: workspaceForm.inventory_mode,
+                        apply_template: true,
+                      });
+                      setWorkspaceForm({
+                        mode: String(data.mode || "retail"),
+                        industry: String(data.industry || ""),
+                        inventory_mode: String(data.inventory_mode || "sales"),
+                      });
+                      qc.invalidateQueries({ queryKey: ["settings", "workspace"] });
+                      qc.invalidateQueries({ queryKey: ["settings", "services"] });
+                      setWorkspaceMsg("Workspace configuration saved.");
+                    } catch (e) {
+                      setWorkspaceMsg(apiErrorMessage(e));
+                    }
+                  }}
+                >
+                  Save workspace
+                </Button>
+                {workspaceMsg && (
+                  <Alert
+                    severity={workspaceMsg.includes("saved") ? "success" : "error"}
+                    onClose={() => setWorkspaceMsg("")}
+                  >
+                    {workspaceMsg}
+                  </Alert>
+                )}
+              </Stack>
+            ),
+          },
+          {
+            id: "services",
+            label: "Service Features",
+            content: (
+              <Stack spacing={2} maxWidth={560}>
+                <Typography variant="body2" color="text.secondary">
+                  Feature flags default off so existing inventory tenants are unchanged.
+                  Enable only what this workspace needs.
+                </Typography>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={servicesForm.catalog}
+                      onChange={(e) => setServicesForm({ ...servicesForm, catalog: e.target.checked })}
+                    />
+                  }
+                  label="Service catalog (storable vs service products)"
+                />
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={servicesForm.job_cards}
+                      onChange={(e) => setServicesForm({ ...servicesForm, job_cards: e.target.checked })}
+                    />
+                  }
+                  label="Job cards / work orders"
+                />
+                <FormControlLabel
+                  disabled
+                  control={<Switch checked={false} />}
+                  label="Appointments (coming soon)"
+                />
+                <FormControlLabel
+                  disabled
+                  control={<Switch checked={false} />}
+                  label="Service contracts (coming soon)"
+                />
+                <Button
+                  variant="contained"
+                  onClick={async () => {
+                    try {
+                      const data = await saveServicesFlags(servicesForm);
+                      setServicesForm((prev) => ({ ...prev, ...data }));
+                      qc.invalidateQueries({ queryKey: ["settings", "services"] });
+                      setServicesMsg("Service feature flags saved.");
+                    } catch (e) {
+                      setServicesMsg(apiErrorMessage(e));
+                    }
+                  }}
+                >
+                  Save service flags
+                </Button>
+                {servicesMsg && (
+                  <Alert
+                    severity={servicesMsg.includes("saved") ? "success" : "error"}
+                    onClose={() => setServicesMsg("")}
+                  >
+                    {servicesMsg}
+                  </Alert>
+                )}
+              </Stack>
+            ),
+          },
+          {
+            id: "platform",
+            label: "Business Platform",
+            content: <PlatformStudio />,
+          },
+        ]
+      : []),
     {
       id: "security",
       label: "Security",

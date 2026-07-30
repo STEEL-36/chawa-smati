@@ -1,4 +1,4 @@
-import { Alert, Box, Button, Card, CardContent, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
+import { Alert, Box, Button, Card, CardContent, Chip, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import { Link as RouterLink } from "react-router-dom";
 import TrendingUpOutlinedIcon from "@mui/icons-material/TrendingUpOutlined";
 import GroupOutlinedIcon from "@mui/icons-material/GroupOutlined";
@@ -22,6 +22,9 @@ import {
 } from "@/services/dashboard";
 import { useAuthStore } from "@/store/authStore";
 import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { fetchServicesFlags, fetchWorkspaceConfig } from "@/services/settings";
+import { fetchWorkflowBoard } from "@/services/jobCards";
 
 /** Mirrors Flet build_dashboard KPI view modes (not a redesign). */
 type TopView = "speedometer" | "modern" | "classic";
@@ -104,40 +107,109 @@ export default function DashboardPage() {
     custom: "Custom",
   };
 
-  // Flet: top metrics always Net margin, Avg order, Stock health, Sales count, Expenses count
-  // Finance snapshot (Revenue/Expenses/Net/Margin) sits below regardless of view mode.
-  const topKpis = [
-    {
-      label: "Net margin",
-      value: `${Number(s?.margin ?? 0).toFixed(1)}%`,
-      hint: "Net after expenses / revenue",
-      color: "primary.main",
-    },
-    {
-      label: "Avg order",
-      value: money(s?.avg_order ?? 0),
-      hint: "Average sale value",
-      color: "text.primary",
-    },
-    {
-      label: "Stock health",
+  const workspaceQ = useQuery({
+    queryKey: ["settings", "workspace"],
+    queryFn: fetchWorkspaceConfig,
+    staleTime: 60_000,
+  });
+  const servicesFlagsQ = useQuery({
+    queryKey: ["settings", "services"],
+    queryFn: fetchServicesFlags,
+    staleTime: 60_000,
+  });
+  const processEnabled = Boolean(workspaceQ.data?.process?.enabled);
+  const jobCardsOn = Boolean(servicesFlagsQ.data?.job_cards);
+  const boardQ = useQuery({
+    queryKey: ["services", "workflow-board"],
+    queryFn: fetchWorkflowBoard,
+    enabled: processEnabled && jobCardsOn && workspaceQ.data?.process?.entity === "job_card",
+    staleTime: 30_000,
+  });
+  const workspaceMode = String(workspaceQ.data?.mode || "retail");
+  const inventoryMode = String(workspaceQ.data?.inventory_mode || "sales");
+  const dashPack = workspaceQ.data?.dashboard || {};
+  const processLabel = String(workspaceQ.data?.process?.label || "");
+  const reportHints = (workspaceQ.data?.process?.reports as { suggested?: string[] } | undefined)?.suggested
+    || workspaceQ.data?.reports?.emphasis
+    || [];
+  const hideWidgetList = (dashPack.hide_widgets || []).map(String);
+  const hideWidgets = new Set(hideWidgetList);
+  const dashEmphasis = String(dashPack.emphasis || "retail");
+
+  // Soft adaptation: pack hide_widgets + service / no-inventory prioritize revenue over stock.
+  const topKpis = useMemo(() => {
+    const hide = new Set(hideWidgetList);
+    const stock = {
+      label: inventoryMode === "internal" ? "Parts health" : "Stock health",
       value: `${Number(inv?.good_skus ?? Math.max(0, (inv?.total_products ?? 0) - (inv?.low_stock_count ?? inv?.low_stock ?? 0)))} / ${inv?.total_products ?? 0}`,
-      hint: "Good SKUs / total products",
+      hint: inventoryMode === "internal" ? "Parts in good stock / total" : "Good SKUs / total products",
       color: "success.main",
-    },
-    {
-      label: "Sales count",
-      value: String(s?.sales_count ?? 0),
-      hint: "Sale records",
-      color: "info.main",
-    },
-    {
-      label: "Expenses count",
-      value: String(s?.expense_count ?? 0),
-      hint: "Expense entries",
-      color: "warning.main",
-    },
-  ];
+      _key: "stock",
+    };
+    const items: Array<{
+      label: string; value: string; hint: string; color: string; _key: string;
+    }> = [
+      {
+        label: "Net margin",
+        value: `${Number(s?.margin ?? 0).toFixed(1)}%`,
+        hint: "Net after expenses / revenue",
+        color: "primary.main",
+        _key: "margin",
+      },
+      {
+        label: "Avg order",
+        value: formatMoney(s?.avg_order ?? 0, currency),
+        hint: "Average sale value",
+        color: "text.primary",
+        _key: "avg_order",
+      },
+      {
+        label: "Sales count",
+        value: String(s?.sales_count ?? 0),
+        hint: "Sale records",
+        color: "info.main",
+        _key: "sales_count",
+      },
+      {
+        label: "Expenses count",
+        value: String(s?.expense_count ?? 0),
+        hint: "Expense entries",
+        color: "warning.main",
+        _key: "expenses_count",
+      },
+      stock,
+    ];
+    let ordered = items;
+    const customPriority = (dashPack.priority || []).map(String);
+    const useCustom = Boolean((dashPack as { custom_layout?: boolean }).custom_layout) && customPriority.length > 0;
+    if (useCustom) {
+      const byKey = Object.fromEntries(items.map((i) => [i._key, i]));
+      ordered = customPriority.map((k) => byKey[k]).filter(Boolean) as typeof items;
+      // append any remaining known widgets not in priority
+      items.forEach((i) => {
+        if (!customPriority.includes(i._key)) ordered.push(i);
+      });
+    } else if (inventoryMode === "none" || workspaceMode === "service" || dashEmphasis !== "retail") {
+      ordered = [
+        items.find((i) => i._key === "margin")!,
+        items.find((i) => i._key === "avg_order")!,
+        items.find((i) => i._key === "sales_count")!,
+        items.find((i) => i._key === "expenses_count")!,
+        items.find((i) => i._key === "stock")!,
+      ];
+    } else {
+      ordered = [
+        items.find((i) => i._key === "margin")!,
+        items.find((i) => i._key === "avg_order")!,
+        items.find((i) => i._key === "stock")!,
+        items.find((i) => i._key === "sales_count")!,
+        items.find((i) => i._key === "expenses_count")!,
+      ];
+    }
+    return ordered
+      .filter((i) => !hide.has(i._key))
+      .map(({ _key, ...rest }) => rest);
+  }, [s, inv, currency, workspaceMode, inventoryMode, hideWidgetList.join(","), dashEmphasis, JSON.stringify(dashPack.priority || []), (dashPack as { custom_layout?: boolean }).custom_layout]);
 
   const financeKpis = [
     {
@@ -170,7 +242,11 @@ export default function DashboardPage() {
     <div>
       <PageHeader
         title="Dashboard"
-        subtitle="Performance, cash movement, and inventory at a glance."
+        subtitle={
+          processEnabled && processLabel
+            ? `${processLabel} — workflow status, KPIs, and finance.`
+            : "Performance, cash movement, and inventory at a glance."
+        }
         actions={
           <ToggleButtonGroup
             size="small"
@@ -189,6 +265,34 @@ export default function DashboardPage() {
         <Alert severity="error" sx={{ mb: 2 }}>
           Sign in and complete workspace onboarding to view dashboard metrics.
         </Alert>
+      )}
+
+      {boardQ.data?.enabled && (
+        <Box sx={{ mb: 2 }}>
+          <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 0.75 }}>
+            {boardQ.data.process_label || "Workflow"} status
+          </Typography>
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            {(boardQ.data.stages || []).map((st) => (
+              <Chip
+                key={st.id}
+                size="small"
+                variant="outlined"
+                label={`${st.label}: ${boardQ.data?.counts?.[st.id] ?? 0}`}
+              />
+            ))}
+            <Chip
+              size="small"
+              color="primary"
+              label={`Open jobs: ${boardQ.data.open_jobs ?? 0}`}
+            />
+          </Stack>
+          {reportHints.length > 0 && (
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
+              Suggested reports: {reportHints.map((h) => String(h).replace(/_/g, " ")).join(" · ")}
+            </Typography>
+          )}
+        </Box>
       )}
 
       <KpiGrid items={topKpis} />

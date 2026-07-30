@@ -68,11 +68,13 @@ export default function SalesPage() {
   );
 
   const stockHint = selected
-    ? `In stock: ${selected.stock}  ·  List price: ${formatMoney(selected.price)}${
-        selected.is_low_stock || (selected.min_stock != null && selected.stock <= selected.min_stock)
-          ? "  (low stock)"
-          : ""
-      }`
+    ? selected.product_type === "service"
+      ? `Service (no stock)  ·  List price: ${formatMoney(selected.price)}`
+      : `In stock: ${selected.stock}  ·  List price: ${formatMoney(selected.price)}${
+          selected.is_low_stock || (selected.min_stock != null && selected.stock <= selected.min_stock)
+            ? "  (low stock)"
+            : ""
+        }`
     : "";
 
   const onPickProduct = (id: string) => {

@@ -39,6 +39,10 @@ class CreateWorkspaceIn(BaseModel):
     timezone: str = "UTC"
     vat_percent: float = 18.0
     default_invoice_due_days: int = 30
+    # Adaptive workspace (optional). Omitted → no workspace key written (legacy parity).
+    workspace_mode: str | None = None
+    industry: str | None = None
+    inventory_mode: str | None = None
 
 
 class SwitchOrgIn(BaseModel):

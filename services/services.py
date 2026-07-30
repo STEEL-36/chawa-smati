@@ -191,6 +191,8 @@ def _bp(r):
     return p
 
 def _prod(r):
+    from utils.service_definitions import parse_service_definition
+
     p = Product(
         r.name,
         r.price,
@@ -199,6 +201,9 @@ def _prod(r):
         r.min_stock,
         product_type=getattr(r, "product_type", "storable") or "storable",
         initial_stock=int(getattr(r, "initial_stock", r.stock) or 0),
+        service_definition=parse_service_definition(
+            getattr(r, "service_definition_json", None)
+        ),
     )
     p.id = r.id; p.created_at = r.created_at
     return p
@@ -239,6 +244,7 @@ def _inv(row, lines):
         customer_id=getattr(row, "customer_id", None),
         amount_paid=float(getattr(row, "amount_paid", 0.0) or 0.0),
         affects_business=bool(getattr(row, "affects_business", True)),
+        public_id=str(getattr(row, "public_id", "") or ""),
         created_by=row.created_by,
         due_date=row.due_date,
     )
@@ -264,6 +270,7 @@ def _inv_list_item(row, line_subtotal: float = 0.0):
         customer_id=getattr(row, "customer_id", None),
         amount_paid=float(getattr(row, "amount_paid", 0.0) or 0.0),
         affects_business=bool(getattr(row, "affects_business", True)),
+        public_id=str(getattr(row, "public_id", "") or ""),
         created_by=row.created_by,
         due_date=row.due_date,
     )
@@ -603,6 +610,9 @@ class AuthService:
         self, business_name, business_type, currency, vat_percent,
         timezone="UTC",
         default_invoice_due_days=30,
+        workspace_mode=None,
+        industry=None,
+        inventory_mode=None,
     ) -> BusinessProfile:
         """First-time SaaS onboarding: new organization + admin membership."""
         from database.migrations import seed_org_defaults_session
@@ -641,12 +651,25 @@ class AuthService:
                 )
             )
             db.commit()
-            self._organization_id = org.id
+            org_id = org.id
+            self._organization_id = org_id
             self._user = _u_from_row(db.get(UserRow, self._user.id), "admin")
             self._profile = _profile_from_org(org, self._user.id)
             self._sync_tenant_context()
-            audit_log("workspace.create", user_id=self._user.id, organization_id=org.id)
-            return self._profile
+            audit_log("workspace.create", user_id=self._user.id, organization_id=org_id)
+
+        # Only when new clients send workspace_mode — old clients remain retail-equivalent.
+        if workspace_mode is not None and str(workspace_mode).strip():
+            from utils.org_settings import apply_workspace_template
+
+            apply_workspace_template(
+                org_id,
+                str(workspace_mode).strip().lower(),
+                industry,
+                source="onboarding",
+                inventory_mode=inventory_mode,
+            )
+        return self._profile
 
     def save_profile(self, business_name, business_type,
                      currency, vat_percent, default_invoice_due_days=30, timezone="UTC") -> BusinessProfile:
@@ -1159,6 +1182,12 @@ class InventoryService:
             raise ValueError("No negative prices.")
         if stock < 0:
             raise ValueError("Stock cannot be negative.")
+        ptype = str(product_type or "storable").strip().lower() or "storable"
+        if ptype not in ("storable", "service"):
+            raise ValueError("product_type must be 'storable' or 'service'.")
+        if ptype == "service":
+            stock = 0
+            min_stock = 0
         with get_session() as db:
             if (
                 db.query(ProductRow)
@@ -1174,11 +1203,11 @@ class InventoryService:
                 stock=int(stock),
                 initial_stock=int(stock),
                 min_stock=int(min_stock),
-                product_type=str(product_type or "storable").strip().lower(),
+                product_type=ptype,
             )
             db.add(row)
             db.flush()
-            if int(stock) > 0 and str(product_type or "storable").strip().lower() == "storable":
+            if int(stock) > 0 and ptype == "storable":
                 from database.db import InventoryMovementRow
                 db.add(
                     InventoryMovementRow(
@@ -1291,7 +1320,12 @@ class InventoryService:
                 .filter(ProductRow.stock <= ProductRow.min_stock)
                 .all()
             )
-            return [_prod(r) for r in rows]
+            # Valuation / reorder alerts apply to storable goods only.
+            return [
+                _prod(r)
+                for r in rows
+                if (getattr(r, "product_type", "storable") or "storable") == "storable"
+            ]
 
     def update_stock(self, pid, delta):
         oid = _org_id(self._auth)
@@ -1299,12 +1333,14 @@ class InventoryService:
             r = db.query(ProductRow).filter_by(id=pid).with_for_update().first()
             if not r or r.organization_id != oid:
                 raise ValueError("Product not found.")
+            if (getattr(r, "product_type", "storable") or "storable") != "storable":
+                raise ValueError("Stock cannot be adjusted for service products.")
             new = r.stock + delta
             if new < 0:
                 raise ValueError(f"Insufficient stock. Available: {r.stock}")
             
             # Log movement if product tracks stock
-            if getattr(r, "product_type", "storable") == "storable" and delta != 0:
+            if delta != 0:
                 from database.db import InventoryMovementRow
                 db.add(
                     InventoryMovementRow(
@@ -1331,8 +1367,10 @@ class InventoryService:
             r = db.query(ProductRow).filter_by(id=pid).with_for_update().first()
             if not r or r.organization_id != oid:
                 raise ValueError("Product not found.")
+            if (getattr(r, "product_type", "storable") or "storable") != "storable":
+                raise ValueError("Stock cannot be adjusted for service products.")
             delta = qty - r.stock
-            if getattr(r, "product_type", "storable") == "storable" and delta != 0:
+            if delta != 0:
                 from database.db import InventoryMovementRow
                 db.add(
                     InventoryMovementRow(
@@ -1369,12 +1407,24 @@ class InventoryService:
             if cost_price is not None:
                 r.cost_price = round(float(cost_price), 2)
             if product_type is not None:
-                r.product_type = str(product_type).strip().lower()
+                ptype = str(product_type).strip().lower()
+                if ptype not in ("storable", "service"):
+                    raise ValueError("product_type must be 'storable' or 'service'.")
+                r.product_type = ptype
+                if ptype == "service":
+                    # Services do not track stock; clear thresholds without inventing movements.
+                    if stock is None:
+                        stock = 0
+                    if min_stock is None:
+                        min_stock = 0
+            is_service = (getattr(r, "product_type", "storable") or "storable") != "storable"
             if stock is not None:
+                if is_service and int(stock) != 0:
+                    raise ValueError("Stock cannot be set on service products.")
                 delta = int(stock) - r.stock
                 if r.stock + delta < 0:
                     raise ValueError("Stock cannot go negative.")
-                if getattr(r, "product_type", "storable") == "storable" and delta != 0:
+                if not is_service and delta != 0:
                     from database.db import InventoryMovementRow
                     db.add(
                         InventoryMovementRow(
@@ -1387,10 +1437,114 @@ class InventoryService:
                     )
                 r.stock = r.stock + delta
             if min_stock is not None:
+                if is_service and int(min_stock) != 0:
+                    raise ValueError("Min stock cannot be set on service products.")
                 r.min_stock = int(min_stock)
             db.commit()
             db.refresh(r)
             return _prod(r)
+
+    def get_service_definition(self, pid: int) -> dict:
+        oid = _org_id(self._auth)
+        from utils.service_definitions import parse_service_definition
+
+        with get_session() as db:
+            r = db.get(ProductRow, pid)
+            if not r or r.organization_id != oid:
+                raise ValueError("Product not found.")
+            return parse_service_definition(getattr(r, "service_definition_json", None))
+
+    def set_service_definition(self, pid: int, definition: dict | None) -> dict:
+        """
+        Additive service BOM / labour metadata. Only valid on product_type=service.
+        Empty/missing definition is a no-op for storable products (reject).
+        """
+        oid = _org_id(self._auth)
+        from utils.service_definitions import dump_service_definition, parse_service_definition
+
+        with get_session() as db:
+            r = db.get(ProductRow, pid)
+            if not r or r.organization_id != oid:
+                raise ValueError("Product not found.")
+            if (getattr(r, "product_type", "storable") or "storable") != "service":
+                raise ValueError("Service definitions apply only to service products.")
+            parsed = parse_service_definition(definition)
+            # Validate material product IDs belong to this org and are storable.
+            mat_ids = {
+                m["product_id"]
+                for m in (parsed["required_materials"] + parsed["optional_materials"])
+            }
+            for mid in mat_ids:
+                mat = db.get(ProductRow, mid)
+                if not mat or mat.organization_id != oid:
+                    raise ValueError(f"Material product {mid} not found.")
+                if (getattr(mat, "product_type", "storable") or "storable") != "storable":
+                    raise ValueError(f"Material product {mid} must be storable inventory.")
+            r.service_definition_json = dump_service_definition(parsed)
+            db.commit()
+            db.refresh(r)
+            return parse_service_definition(r.service_definition_json)
+
+    def consume_service_materials(
+        self,
+        db,
+        oid: int,
+        service_product_id: int,
+        service_qty: int,
+        *,
+        reference: str = "",
+    ) -> None:
+        """
+        Deduct required_materials for internal-consumption inventory mode.
+        Called inside an open session (sale / job completion). No-op if no BOM.
+        """
+        from utils.org_settings import get_workspace_config
+        from utils.service_definitions import parse_service_definition
+
+        cfg = get_workspace_config(oid)
+        if str(cfg.get("inventory_mode") or "sales") != "internal":
+            return
+        svc_row = db.get(ProductRow, service_product_id)
+        if not svc_row or svc_row.organization_id != oid:
+            return
+        if (getattr(svc_row, "product_type", "storable") or "storable") != "service":
+            return
+        definition = parse_service_definition(getattr(svc_row, "service_definition_json", None))
+        materials = definition.get("required_materials") or []
+        if not materials:
+            return
+        from database.db import InventoryMovementRow
+
+        qty_mult = max(1, int(service_qty or 1))
+        for mat in materials:
+            need = int(round(float(mat["qty"]) * qty_mult))
+            if need <= 0:
+                continue
+            mat_row = (
+                db.query(ProductRow)
+                .filter_by(id=int(mat["product_id"]), organization_id=oid)
+                .with_for_update()
+                .first()
+            )
+            if not mat_row:
+                raise ValueError(f"Required material product {mat['product_id']} not found.")
+            if (getattr(mat_row, "product_type", "storable") or "storable") != "storable":
+                continue
+            if int(mat_row.stock or 0) < need:
+                raise ValueError(
+                    f"Insufficient stock for material '{mat_row.name}'. "
+                    f"Need {need}, available {mat_row.stock}."
+                )
+            mat_row.stock = int(mat_row.stock or 0) - need
+            db.add(
+                InventoryMovementRow(
+                    organization_id=oid,
+                    product_id=mat_row.id,
+                    quantity=-float(need),
+                    type="INTERNAL_CONSUMPTION",
+                    reference=reference or f"SVC-{service_product_id}",
+                )
+            )
 
     def delete_product(self, pid):
         oid = _org_id(self._auth)
@@ -1611,6 +1765,10 @@ class InventoryService:
                 src = db.get(ProductRow, int(product_id))
                 if not src or src.organization_id != from_oid:
                     raise ValueError("Product not found in this workspace.")
+                if (getattr(src, "product_type", "storable") or "storable") != "storable":
+                    raise ValueError(
+                        f"'{src.name}' is a service and cannot be transferred as inventory."
+                    )
                 if int(src.stock) < q:
                     raise ValueError(
                         f"Insufficient stock for '{src.name}'. Available: {src.stock}"
@@ -1794,7 +1952,12 @@ class SalesService:
             if sale_row and sale_row.organization_id == oid:
                 db.delete(sale_row)
             prod_row = db.get(ProductRow, product_id)
-            if prod_row and prod_row.organization_id == oid:
+            # Only restore stock if this product tracks inventory (storable).
+            if (
+                prod_row
+                and prod_row.organization_id == oid
+                and (getattr(prod_row, "product_type", "storable") or "storable") == "storable"
+            ):
                 prod_row.stock = int(prod_row.stock or 0) + int(quantity)
             db.commit()
 
@@ -1876,6 +2039,15 @@ class SalesService:
                         type="SALE",
                         reference=f"POS-{row.id}",
                     )
+                )
+            else:
+                # Service sale: optionally consume required materials (internal inventory mode).
+                self._inv.consume_service_materials(
+                    db,
+                    oid,
+                    prod_row.id,
+                    quantity,
+                    reference=f"POS-SVC-{row.id}",
                 )
             db.commit()
             db.refresh(row)
@@ -2672,6 +2844,7 @@ class InvoiceService:
                 notes=notes.strip(),
                 customer_id=customer_id,
                 affects_business=bool(affects_business),
+                public_id=str(uuid.uuid4()),
                 created_by=created_by,
             )
             db.add(row)
@@ -3145,8 +3318,21 @@ class InvoiceService:
         branding: dict | None = None,
     ):
         """Generate PDF on disk, persist path on invoice, register in Documents."""
+        from utils.qr_signing import invoice_verify_url
+
         oid = _org_id(self._auth)
+        with get_session() as db:
+            row = db.get(InvoiceRow, invoice_id)
+            if not row or row.organization_id != oid:
+                raise ValueError("Invoice not found.")
+            if not (getattr(row, "public_id", None) or "").strip():
+                row.public_id = str(uuid.uuid4())
+                db.commit()
+                db.refresh(row)
+            public_id = str(row.public_id)
+
         inv = self.get_by_id(invoice_id)
+        verify_url = invoice_verify_url(oid, public_id)
         out_dir = os.path.join("invoices", f"org_{oid}")
         os.makedirs(out_dir, exist_ok=True)
         path = generate_pdf(
@@ -3158,6 +3344,7 @@ class InvoiceService:
             footer_text=footer_text,
             branding=branding,
             output_dir=out_dir,
+            verify_url=verify_url,
         )
         key = storage_key("invoices", f"org_{oid}", os.path.basename(path))
         with open(path, "rb") as fh:
@@ -3348,13 +3535,19 @@ class AccountsService:
         """
         Book a cash sale using seeded chart codes:
         1000 Cash, 1200 Inventory, 4000 Sales, 5000 COGS.
+        When cost is zero (e.g. service products), skip inventory/COGS lines.
         """
         if not sale or not sale.id:
             return False
         oid = _org_id(self._auth)
+        rev = round(float(sale.total_revenue), 2)
+        cost = round(float(sale.total_cost), 2)
+        if rev <= 0:
+            return False
+        needed = ("1000", "4000") + (("1200", "5000") if cost > 0 else ())
         code_map: dict[str, int] = {}
         with get_session() as db:
-            for code in ("1000", "1200", "4000", "5000"):
+            for code in needed:
                 row = (
                     db.query(AccountRow)
                     .filter_by(organization_id=oid, code=code, is_active=True)
@@ -3363,10 +3556,6 @@ class AccountsService:
                 if not row:
                     return False
                 code_map[code] = row.id
-        rev = round(float(sale.total_revenue), 2)
-        cost = round(float(sale.total_cost), 2)
-        if rev <= 0:
-            return False
         sc = sale.created_at
         if isinstance(sc, datetime):
             jd = sc.date()
@@ -3391,19 +3580,24 @@ class AccountsService:
                 "debit": 0.0,
                 "credit": rev,
             },
-            {
-                "account_id": code_map["5000"],
-                "label": "COGS",
-                "debit": cost,
-                "credit": 0.0,
-            },
-            {
-                "account_id": code_map["1200"],
-                "label": "Inventory out",
-                "debit": 0.0,
-                "credit": cost,
-            },
         ]
+        if cost > 0:
+            lines_data.extend(
+                [
+                    {
+                        "account_id": code_map["5000"],
+                        "label": "COGS",
+                        "debit": cost,
+                        "credit": 0.0,
+                    },
+                    {
+                        "account_id": code_map["1200"],
+                        "label": "Inventory out",
+                        "debit": 0.0,
+                        "credit": cost,
+                    },
+                ]
+            )
         try:
             self.create_journal_entry(
                 ref, jd, desc, lines_data, created_by=created_by

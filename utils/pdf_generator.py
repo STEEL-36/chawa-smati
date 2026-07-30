@@ -97,6 +97,43 @@ def _resolve_logo(logo_path: str, max_w: float = 48 * mm, max_h: float = 16 * mm
     return None
 
 
+def _make_qr_image(data: str, size_mm: float = 28 * mm):
+    """Build a ReportLab Image for a QR code (local qrcode lib, else qrserver)."""
+    import tempfile
+    from urllib.parse import quote_plus
+
+    raw = (data or "").strip()
+    if not raw:
+        return None
+
+    path = None
+    try:
+        import qrcode
+
+        qr = qrcode.QRCode(version=None, box_size=6, border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+        qr.add_data(raw)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        fd, path = tempfile.mkstemp(suffix=".png", prefix="invoice_qr_")
+        os.close(fd)
+        img.save(path)
+    except Exception:
+        path = None
+        try:
+            import urllib.request
+
+            url = "https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=" + quote_plus(raw)
+            fd, path = tempfile.mkstemp(suffix=".png", prefix="invoice_qr_")
+            os.close(fd)
+            urllib.request.urlretrieve(url, path)
+        except Exception:
+            return None
+    try:
+        return RLImage(path, width=size_mm, height=size_mm)
+    except Exception:
+        return None
+
+
 def _system_logo(max_w: float = 16 * mm, max_h: float = 5.5 * mm):
     """Small product mark for invoice PDF footer."""
     img = _resolve_logo(APP_LOGO, max_w=max_w, max_h=max_h)
@@ -157,6 +194,7 @@ def generate_pdf(
     *,
     branding: dict[str, Any] | None = None,
     output_dir: str | None = None,
+    verify_url: str | None = None,
 ) -> str:
     """
     Generate a Zoho Books–style invoice PDF.
@@ -459,6 +497,31 @@ def generate_pdf(
                 story.append(
                     Paragraph(line, _style("nb", fontSize=9, textColor=MUTED, fontName="Helvetica", alignment=TA_LEFT))
                 )
+
+    # ── Verification QR (unique per invoice, signed by the system) ───────
+    qr_img = _make_qr_image(verify_url or "")
+    if qr_img:
+        story.append(Spacer(1, 8 * mm))
+        verify_label = Paragraph(
+            "Scan to verify<br/>Authentic invoice<br/>issued by this business<br/>via TibaERP",
+            _style("qr_lbl", fontSize=8, textColor=MUTED, fontName="Helvetica", leading=11),
+        )
+        qr_table = Table(
+            [[qr_img, verify_label]],
+            colWidths=[32 * mm, W - 32 * mm],
+        )
+        qr_table.setStyle(
+            TableStyle(
+                [
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ]
+            )
+        )
+        story.append(qr_table)
 
     # ── Footer: small system logo + version ───────────────────────────────
     story.append(Spacer(1, 12 * mm))

@@ -16,6 +16,7 @@ import {
   fetchBusinessPreview,
   saveBusinessPreset,
 } from "@/services/reports";
+import { useWorkspacePack } from "@/hooks/useWorkspacePack";
 
 const RANGES = [
   { id: "today", label: "Today" },
@@ -40,7 +41,11 @@ type ReportsPageProps = {
 /** Mirrors Flet Settings show_reports / Manager-embedded business report builder. */
 export default function ReportsPage({ embedded = false }: ReportsPageProps) {
   const qc = useQueryClient();
-  const [module, setModule] = useState("all");
+  const { reports: reportsPack, inventoryMode, terminology } = useWorkspacePack();
+  const defaultFocus = String(reportsPack.default_focus || "inventory");
+  const [module, setModule] = useState(
+    defaultFocus === "revenue" || inventoryMode === "none" ? "finance" : "all",
+  );
   const [range, setRange] = useState("30d");
   const [dept, setDept] = useState("all");
   const [format, setFormat] = useState("excel");
@@ -103,7 +108,13 @@ export default function ReportsPage({ embedded = false }: ReportsPageProps) {
       {!embedded && (
         <PageHeader
           title="Business Reports"
-          subtitle="Executive, operations, finance, inventory, HR, and document register — Flet Settings report builder."
+          subtitle={
+            inventoryMode === "none" || defaultFocus === "revenue"
+              ? `Revenue, ${terminology.customer_plural?.toLowerCase() || "customers"}, and finance — adapted for this workspace.`
+              : inventoryMode === "internal"
+                ? "Service delivery, consumables, revenue, and finance."
+                : "Executive, operations, finance, inventory, HR, and document register — Flet Settings report builder."
+          }
         />
       )}
 

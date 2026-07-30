@@ -10,6 +10,7 @@ import {
   fetchCrm, fetchCrmPresets, fetchCrmViewVariants, markActivityDone, saveCrmPreset, saveCrmViewVariant,
 } from "@/services/crm";
 import { formatMoney } from "@/utils/format";
+import { useWorkspacePack } from "@/hooks/useWorkspacePack";
 
 const STAGES = ["new", "qualified", "proposal", "negotiation", "won", "lost"];
 const STAGE_LABELS: Record<string, string> = {
@@ -38,6 +39,13 @@ function normalizeStage(stage?: string) {
 /** Mirrors ui/crm_view.py — contacts, contact_id opps, due/done activities, exports. */
 export default function CrmPage() {
   const qc = useQueryClient();
+  const { terminology, term, process } = useWorkspacePack();
+  const customersLabel = terminology.customer_plural || "Customers";
+  const customerLabel = term("customer", "Customer");
+  const stageLabels = {
+    ...STAGE_LABELS,
+    ...(process?.crm_stage_labels || {}),
+  };
   const { data, isLoading } = useQuery({ queryKey: ["crm"], queryFn: fetchCrm });
   const presetsQ = useQuery({ queryKey: ["crm", "presets"], queryFn: fetchCrmPresets });
   const variantsQ = useQuery({ queryKey: ["crm", "view-variants"], queryFn: fetchCrmViewVariants });
@@ -170,10 +178,17 @@ export default function CrmPage() {
 
   return (
     <div>
-      <PageHeader title="CRM" subtitle="Partners, pipeline, activities, and exports." />
+      <PageHeader
+        title={customersLabel === "Customers" ? "CRM" : customersLabel}
+        subtitle={
+          customersLabel === "Customers"
+            ? "Partners, pipeline, activities, and exports."
+            : `${customersLabel}, pipeline, activities, and exports.`
+        }
+      />
       {errMsg && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setErrMsg("")}>{errMsg}</Alert>}
       <KpiGrid items={[
-        { label: "Contacts", value: String(kpis.contacts ?? contacts.length) },
+        { label: customersLabel, value: String(kpis.contacts ?? contacts.length) },
         { label: "Pipeline (open)", value: formatMoney(Number(kpis.pipeline_open ?? 0)) },
         { label: "Won value", value: formatMoney(Number(kpis.won ?? 0)) },
         { label: "Activities due", value: String(kpis.activities_due ?? 0) },
@@ -186,12 +201,12 @@ export default function CrmPage() {
           content: (
             <Stack spacing={2}>
               <Typography variant="body2" color="text.secondary">
-                Manage customer relationships, track opportunities through your sales pipeline, and log activities.
+                Manage {customerLabel.toLowerCase()} relationships, track opportunities through your sales pipeline, and log activities.
               </Typography>
               <Stack direction="row" spacing={1} flexWrap="wrap">
                 {STAGES.map((s) => (
                   <Typography key={s} variant="caption" sx={{ mr: 1 }}>
-                    {STAGE_LABELS[s]} ({(byStage[s] ?? []).length})
+                    {stageLabels[s]} ({(byStage[s] ?? []).length})
                   </Typography>
                 ))}
               </Stack>
@@ -263,7 +278,7 @@ export default function CrmPage() {
                       ))}
                     </TextField>
                     <TextField select label="Stage" value={oppForm.stage} onChange={(e) => setOppForm({ ...oppForm, stage: e.target.value })} sx={{ minWidth: 140 }}>
-                      {STAGES.map((s) => <MenuItem key={s} value={s}>{STAGE_LABELS[s]}</MenuItem>)}
+                      {STAGES.map((s) => <MenuItem key={s} value={s}>{stageLabels[s]}</MenuItem>)}
                     </TextField>
                     <TextField type="number" label="Value" value={oppForm.value} onChange={(e) => setOppForm({ ...oppForm, value: Number(e.target.value) })} />
                     <TextField type="date" label="Expected close" value={oppForm.expected_close} onChange={(e) => setOppForm({ ...oppForm, expected_close: e.target.value })} InputLabelProps={{ shrink: true }} />
@@ -275,7 +290,7 @@ export default function CrmPage() {
                 {STAGES.filter((s) => stageFilter === "all" || stageFilter === s).map((stage) => (
                   <Card key={stage} variant="outlined" sx={{ minHeight: 120 }}>
                     <CardContent sx={{ p: 1.5 }}>
-                      <Typography variant="caption" fontWeight={700} sx={{ textTransform: "uppercase" }}>{STAGE_LABELS[stage]}</Typography>
+                      <Typography variant="caption" fontWeight={700} sx={{ textTransform: "uppercase" }}>{stageLabels[stage]}</Typography>
                       <Stack spacing={0.5} sx={{ mt: 1 }}>
                         {(byStage[stage] ?? []).map((o, i) => (
                           <Box key={i} sx={{ p: 1, bgcolor: "action.hover", borderRadius: 1 }}>
@@ -302,7 +317,7 @@ export default function CrmPage() {
               <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
                 <TextField select size="small" label="Stage filter" value={stageFilter} onChange={(e) => setStageFilter(e.target.value)} sx={{ minWidth: 140 }}>
                   <MenuItem value="all">All stages</MenuItem>
-                  {STAGES.map((s) => <MenuItem key={s} value={s}>{STAGE_LABELS[s]}</MenuItem>)}
+                  {STAGES.map((s) => <MenuItem key={s} value={s}>{stageLabels[s]}</MenuItem>)}
                 </TextField>
                 {ACT_FILTERS.map((f) => (
                   <Button key={f} size="small" variant={actFilter === f ? "contained" : "outlined"} onClick={() => setActFilter(f)}>
@@ -431,7 +446,7 @@ export default function CrmPage() {
                 ]}
                 rows={STAGES.map((stage) => ({
                   id: stage,
-                  stage: STAGE_LABELS[stage],
+                  stage: stageLabels[stage],
                   count: (byStage[stage] ?? []).length,
                   value: (byStage[stage] ?? []).reduce((s, o) => s + Number((o as { value?: number }).value ?? 0), 0),
                 }))}

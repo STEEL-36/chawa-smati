@@ -148,6 +148,8 @@ class ProductRow(Base):
     initial_stock = Column(Integer, nullable=False, default=0)
     min_stock = Column(Integer, nullable=False, default=0)
     product_type = Column(String(50), nullable=False, default="storable", server_default="storable")
+    # Additive JSON for service catalog: materials BOM, labour estimates (null/{} = legacy).
+    service_definition_json = Column(Text, nullable=True, default="{}")
     created_at = Column(DateTime, default=datetime.now)
 
 
@@ -346,6 +348,7 @@ class InvoiceRow(Base):
     customer_id = Column(Integer, ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True, index=True)
     amount_paid = Column(Float, nullable=False, default=0.0, server_default="0.0")
     affects_business = Column(Boolean, nullable=False, default=True, server_default="true")
+    public_id = Column(String(36), nullable=True, unique=True, index=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.now)
 
@@ -1061,6 +1064,129 @@ class PlatformImpersonationSessionRow(Base):
     ip_address = Column(String(64), default="")
 
 
+# ── Service management (additive; gated by org settings_json.services.*) ──────
+
+class ServiceJobCardRow(Base):
+    """Work order / job card — only used when services.job_cards is enabled."""
+
+    __tablename__ = "service_job_cards"
+    __table_args__ = (
+        Index("ix_service_job_cards_org", "organization_id"),
+        Index("ix_service_job_cards_status", "status"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id"), nullable=False, index=True
+    )
+    public_id = Column(String(36), nullable=True, unique=True, index=True)
+    title = Column(String(200), nullable=False, default="")
+    status = Column(String(40), nullable=False, default="draft")
+    customer_name = Column(String(200), default="")
+    customer_id = Column(
+        Integer, ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    scheduled_at = Column(DateTime, nullable=True)
+    assigned_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    notes = Column(String(1000), default="")
+    # Additive industry workflow state: {stage, checklist, history, automations, invoice_id}
+    workflow_json = Column(Text, nullable=True, default="{}")
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class ServiceJobCardLineRow(Base):
+    __tablename__ = "service_job_card_lines"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    job_card_id = Column(
+        Integer, ForeignKey("service_job_cards.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    product_name = Column(String(200), nullable=False, default="")
+    quantity = Column(Float, nullable=False, default=1.0)
+    unit_price = Column(Float, nullable=False, default=0.0)
+    line_type = Column(String(20), nullable=False, default="labour")  # part | labour
+
+
+# ── Configuration-Driven Business Platform (additive entity rows) ─────────────
+
+class PlatformResourceRow(Base):
+    """Generic assignable resource (technician, room, machine, …)."""
+
+    __tablename__ = "platform_resources"
+    __table_args__ = (Index("ix_platform_resources_org", "organization_id"),)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    resource_type = Column(String(40), nullable=False, default="other")
+    name = Column(String(200), nullable=False, default="")
+    code = Column(String(80), default="")
+    is_active = Column(Boolean, default=True)
+    meta_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class PlatformScheduledEventRow(Base):
+    """Single scheduling engine for appointments, bookings, installations, milestones."""
+
+    __tablename__ = "platform_scheduled_events"
+    __table_args__ = (Index("ix_platform_events_org_start", "organization_id", "starts_at"),)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    title = Column(String(200), nullable=False, default="")
+    event_type = Column(String(60), nullable=False, default="appointment")
+    status = Column(String(40), nullable=False, default="scheduled")
+    starts_at = Column(DateTime, nullable=True)
+    ends_at = Column(DateTime, nullable=True)
+    resource_id = Column(Integer, ForeignKey("platform_resources.id", ondelete="SET NULL"), nullable=True)
+    customer_name = Column(String(200), default="")
+    customer_id = Column(Integer, nullable=True)
+    related_type = Column(String(40), default="")  # job_card | opportunity | invoice
+    related_id = Column(Integer, nullable=True)
+    notes = Column(Text, default="")
+    meta_json = Column(Text, default="{}")
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class PlatformApprovalRequestRow(Base):
+    """Configurable approval requests (discount / artwork / credit / …)."""
+
+    __tablename__ = "platform_approval_requests"
+    __table_args__ = (Index("ix_platform_approvals_org_status", "organization_id", "status"),)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    flow_id = Column(String(80), default="")
+    title = Column(String(200), nullable=False, default="")
+    status = Column(String(40), nullable=False, default="pending")  # pending|approved|rejected|expired
+    mode = Column(String(20), default="sequential")
+    related_type = Column(String(40), default="")
+    related_id = Column(Integer, nullable=True)
+    requested_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    current_step = Column(Integer, default=0)
+    steps_json = Column(Text, default="[]")
+    decisions_json = Column(Text, default="[]")
+    expires_at = Column(DateTime, nullable=True)
+    meta_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class PlatformCustomFieldValueRow(Base):
+    """EAV values for custom field definitions (core tables untouched)."""
+
+    __tablename__ = "platform_custom_field_values"
+    __table_args__ = (
+        Index("ix_platform_cfv_org_entity", "organization_id", "entity_type", "entity_id"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    entity_type = Column(String(40), nullable=False)
+    entity_id = Column(Integer, nullable=False)
+    field_key = Column(String(64), nullable=False)
+    value_text = Column(Text, default="")
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
 class AuditLogRow(Base):
     """Security audit trail — who did what, when."""
     __tablename__ = "audit_logs"
@@ -1208,6 +1334,7 @@ def init_db():
         ensure_invoice_discount_column,
         ensure_invoice_pdf_columns,
         ensure_invoice_affects_business_column,
+        ensure_invoice_public_id_column,
         ensure_company_logo_user_id,
         ensure_organization_settings_json,
         ensure_upload_pipeline_columns,
@@ -1216,6 +1343,10 @@ def init_db():
         ensure_audit_log_immutability,
         ensure_postgres_rls,
         ensure_platform_saas_tables,
+        ensure_service_job_card_tables,
+        ensure_product_service_definition_column,
+        ensure_job_card_workflow_column,
+        ensure_business_platform_tables,
     )
 
     # Legacy schema upgrades are SQLite-specific. Skip them on PostgreSQL.
@@ -1231,12 +1362,17 @@ def init_db():
     ensure_invoice_discount_column()
     ensure_invoice_pdf_columns()
     ensure_invoice_affects_business_column()
+    ensure_invoice_public_id_column()
     ensure_company_logo_user_id()
     ensure_organization_settings_json()
     ensure_upload_pipeline_columns()
     ensure_performance_indexes()
     ensure_mfa_columns()
     ensure_audit_log_immutability()
+    ensure_service_job_card_tables()
+    ensure_product_service_definition_column()
+    ensure_job_card_workflow_column()
+    ensure_business_platform_tables()
     ensure_postgres_rls()
     ensure_platform_saas_tables()
 

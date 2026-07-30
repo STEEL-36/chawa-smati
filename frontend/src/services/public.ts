@@ -37,3 +37,43 @@ export async function fetchPublicOrders(orgId: string, tableSlug: string, token:
   });
   return data;
 }
+
+export interface InvoiceVerifyResult {
+  verified: boolean;
+  system: string;
+  message: string;
+  business_name: string;
+  branding?: {
+    brand_name?: string;
+    logo_url?: string;
+    accent_color?: string;
+    contact?: string;
+    tax_id?: string;
+  };
+  invoice: {
+    invoice_number: string;
+    status: string;
+    customer_name: string;
+    issued_at?: string | null;
+    due_date?: string | null;
+    currency: string;
+    subtotal: number;
+    discount_percent: number;
+    vat_percent: number;
+    total: number;
+    amount_paid: number;
+  };
+}
+
+export async function verifyInvoicePublic(
+  orgId: string,
+  publicId: string,
+  token: string,
+  exp = "0",
+) {
+  const { data } = await publicApi.get<InvoiceVerifyResult>(
+    `/public/invoices/${orgId}/${publicId}`,
+    { params: { token, exp } },
+  );
+  return data;
+}

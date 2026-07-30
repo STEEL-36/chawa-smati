@@ -158,3 +158,11 @@ def get_restaurant_service(auth: Annotated[AuthService, Depends(require_module("
 
 def get_crm_service(auth: Annotated[AuthService, Depends(require_module("crm"))]) -> CRMService:
     return CRMService(auth)
+
+
+def get_services_job_card_service(
+    auth: Annotated[AuthService, Depends(require_module("services"))],
+):
+    from services.service_job_cards import ServicesJobCardService
+
+    return ServicesJobCardService(auth)
