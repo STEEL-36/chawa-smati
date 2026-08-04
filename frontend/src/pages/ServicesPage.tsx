@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import {
   Alert, Box, Button, Checkbox, FormControlLabel, MenuItem, Stack, TextField, Typography, Chip,
 } from "@mui/material";
@@ -279,7 +279,7 @@ export default function ServicesPage() {
                       size="small"
                       label="Advance to"
                       value=""
-                      displayEmpty
+                      SelectProps={{ displayEmpty: true }}
                       onChange={(e) => {
                         const v = e.target.value;
                         if (v) stageMut.mutate({ id: r.id, workflow_stage: v });

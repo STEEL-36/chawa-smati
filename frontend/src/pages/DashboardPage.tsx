@@ -133,7 +133,6 @@ export default function DashboardPage() {
     || workspaceQ.data?.reports?.emphasis
     || [];
   const hideWidgetList = (dashPack.hide_widgets || []).map(String);
-  const hideWidgets = new Set(hideWidgetList);
   const dashEmphasis = String(dashPack.emphasis || "retail");
 
   // Soft adaptation: pack hide_widgets + service / no-inventory prioritize revenue over stock.

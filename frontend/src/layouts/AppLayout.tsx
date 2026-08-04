@@ -20,6 +20,7 @@ import ManageAccountsOutlinedIcon from "@mui/icons-material/ManageAccountsOutlin
 import FolderOutlinedIcon from "@mui/icons-material/FolderOutlined";
 import RestaurantMenuOutlinedIcon from "@mui/icons-material/RestaurantMenuOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
+import CategoryOutlinedIcon from "@mui/icons-material/CategoryOutlined";
 import HandymanOutlinedIcon from "@mui/icons-material/HandymanOutlined";
 import LogoutIcon from "@mui/icons-material/Logout";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
@@ -44,6 +45,8 @@ const NAV: Array<{
   servicesFlag?: string;
   /** Hide when workspace inventory_mode is none (service businesses without stock). */
   hideWhenNoInventory?: boolean;
+  /** Hybrid stock split: sales | materials */
+  stockBucket?: "sales" | "materials";
 }> = [
   { path: "/app/dashboard", label: "Dashboard", icon: <DashboardOutlinedIcon fontSize="small" />, module: "dashboard", mobileKey: "dashboard" },
   { path: "/app/manager", label: "Manager Ops", icon: <AdminPanelSettingsOutlinedIcon fontSize="small" />, module: "manager" },
@@ -98,14 +101,24 @@ export default function AppLayout() {
     staleTime: 60_000,
   });
   const servicesFlags = servicesFlagsQ.data ?? {};
+  const workspaceMode = String(workspaceQ.data?.mode || "retail").toLowerCase();
   const inventoryMode = String(workspaceQ.data?.inventory_mode || "sales");
   const hideInventoryNav = inventoryMode === "none";
   const navPack = workspaceQ.data?.nav || { hide: [], order_boost: [], labels: {} };
   const navHide = new Set((navPack.hide || []).map(String));
   const navLabels = navPack.labels || {};
   const navBoost = (navPack.order_boost || []).map(String);
-  const termInventory = String(
-    workspaceQ.data?.terminology?.inventory || navLabels.inventory || "Inventory",
+  // Hybrid: Inventory = sellable stock. Materials = own-use consumables.
+  const termInventory =
+    workspaceMode === "hybrid"
+      ? "Inventory"
+      : String(
+          workspaceQ.data?.terminology?.inventory || navLabels.inventory || "Inventory",
+        );
+  const termMaterials = String(
+    (workspaceQ.data?.terminology as { materials?: string } | undefined)?.materials
+      || navLabels.materials
+      || "Materials",
   );
 
   const isRestaurant = (() => {
@@ -138,21 +151,44 @@ export default function AppLayout() {
       if (navHide.has(item.module)) return false;
       return true;
     });
-    if (!navBoost.length) return filtered;
+    const withHybridSplit =
+      workspaceMode === "hybrid" && !hideInventoryNav
+        ? filtered.flatMap((item) => {
+            if (item.module !== "inventory") return [item];
+            return [
+              {
+                ...item,
+                path: "/app/inventory?bucket=sales",
+                label: "Inventory",
+                stockBucket: "sales" as const,
+                icon: <Inventory2OutlinedIcon fontSize="small" />,
+              },
+              {
+                ...item,
+                path: "/app/inventory?bucket=materials",
+                label: termMaterials,
+                stockBucket: "materials" as const,
+                mobileKey: undefined,
+                icon: <CategoryOutlinedIcon fontSize="small" />,
+              },
+            ];
+          })
+        : filtered;
+    if (!navBoost.length) return withHybridSplit;
     const boostRank = (mod: string) => {
       const i = navBoost.indexOf(mod);
       return i >= 0 ? i : navBoost.length + 50;
     };
-    return [...filtered].sort((a, b) => {
+    return [...withHybridSplit].sort((a, b) => {
       const da = boostRank(a.module) - boostRank(b.module);
       if (da !== 0) return da;
-      return filtered.indexOf(a) - filtered.indexOf(b);
+      return withHybridSplit.indexOf(a) - withHybridSplit.indexOf(b);
     });
   })();
   const mobileTabs = MOBILE_TABS.filter(
     (t) => t.key === "more" || visibleNav.some((n) => n.mobileKey === t.key),
   ).map((t) =>
-    t.key === "inventory" ? { ...t, label: termInventory } : t,
+    t.key === "inventory" ? { ...t, label: termInventory, path: workspaceMode === "hybrid" ? "/app/inventory?bucket=sales" : "/app/inventory" } : t,
   );
 
   const mobileIndex = (() => {
@@ -213,30 +249,40 @@ export default function AppLayout() {
       </Typography>
       <List dense sx={{ flex: 1, overflow: "auto", py: 0.5 }}>
         {visibleNav.map((item) => {
-          const selected = location.pathname.startsWith(item.path);
+          const bucketParam = new URLSearchParams(location.search).get("bucket");
+          const isSelected = item.stockBucket
+            ? location.pathname.startsWith("/app/inventory")
+              && (bucketParam || "sales") === item.stockBucket
+            : item.module === "inventory"
+              ? location.pathname.startsWith("/app/inventory") && workspaceMode !== "hybrid"
+              : location.pathname.startsWith(item.path);
           return (
             <ListItemButton
-              key={item.path}
-              selected={selected}
+              key={`${item.path}:${item.stockBucket || ""}`}
+              selected={isSelected}
               onClick={() => {
                 navigate(item.path);
                 if (isMobile) setOpen(false);
               }}
               sx={{ py: 1, px: 1.5 }}
             >
-              <ListItemIcon sx={{ minWidth: 36, color: selected ? "primary.main" : tokens.muted }}>
+              <ListItemIcon sx={{ minWidth: 36, color: isSelected ? "primary.main" : tokens.muted }}>
                 {item.icon}
               </ListItemIcon>
               <ListItemText
                 primary={
-                  item.module === "inventory"
-                    ? (navLabels.inventory || termInventory || item.label)
-                    : (navLabels[item.module] || item.label)
+                  item.stockBucket === "materials"
+                    ? termMaterials
+                    : item.stockBucket === "sales"
+                      ? "Inventory"
+                      : item.module === "inventory"
+                        ? (navLabels.inventory || termInventory || item.label)
+                        : (navLabels[item.module] || item.label)
                 }
                 primaryTypographyProps={{
                   fontSize: 13,
-                  fontWeight: selected ? 600 : 400,
-                  color: selected ? "primary.main" : tokens.muted,
+                  fontWeight: isSelected ? 600 : 400,
+                  color: isSelected ? "primary.main" : tokens.muted,
                 }}
               />
             </ListItemButton>
@@ -380,14 +426,26 @@ export default function AppLayout() {
             </Box>
             <List dense>
               {visibleNav.map((item) => {
-                const selected = location.pathname.startsWith(item.path);
+                const bucketParam = new URLSearchParams(location.search).get("bucket");
+                const selected = item.stockBucket
+                  ? location.pathname.startsWith("/app/inventory")
+                    && (bucketParam || "sales") === item.stockBucket
+                  : item.module === "inventory"
+                    ? location.pathname.startsWith("/app/inventory") && workspaceMode !== "hybrid"
+                    : location.pathname.startsWith(item.path);
                 return (
                   <ListItemButton
-                    key={item.path}
+                    key={`${item.path}:${item.stockBucket || ""}`}
                     selected={selected}
                     onClick={() => navigate(item.path)}
                     sx={{ justifyContent: "center", px: 1 }}
-                    title={item.label}
+                    title={
+                      item.stockBucket === "materials"
+                        ? termMaterials
+                        : item.stockBucket === "sales"
+                          ? "Inventory"
+                          : (navLabels[item.module] || item.label)
+                    }
                   >
                     <ListItemIcon sx={{ minWidth: 0, color: selected ? "primary.main" : tokens.muted }}>
                       {item.icon}

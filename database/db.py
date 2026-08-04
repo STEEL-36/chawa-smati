@@ -148,6 +148,8 @@ class ProductRow(Base):
     initial_stock = Column(Integer, nullable=False, default=0)
     min_stock = Column(Integer, nullable=False, default=0)
     product_type = Column(String(50), nullable=False, default="storable", server_default="storable")
+    # Hybrid split: sales stock vs own-use materials. Default sales = retail-identical.
+    stock_bucket = Column(String(20), nullable=False, default="sales", server_default="sales")
     # Additive JSON for service catalog: materials BOM, labour estimates (null/{} = legacy).
     service_definition_json = Column(Text, nullable=True, default="{}")
     created_at = Column(DateTime, default=datetime.now)
@@ -1345,6 +1347,7 @@ def init_db():
         ensure_platform_saas_tables,
         ensure_service_job_card_tables,
         ensure_product_service_definition_column,
+        ensure_product_stock_bucket_column,
         ensure_job_card_workflow_column,
         ensure_business_platform_tables,
     )
@@ -1371,6 +1374,7 @@ def init_db():
     ensure_audit_log_immutability()
     ensure_service_job_card_tables()
     ensure_product_service_definition_column()
+    ensure_product_stock_bucket_column()
     ensure_job_card_workflow_column()
     ensure_business_platform_tables()
     ensure_postgres_rls()

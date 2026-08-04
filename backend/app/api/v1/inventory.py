@@ -24,6 +24,8 @@ class ProductIn(BaseModel):
     # Optional so clients that omit it keep backward-compatible create (storable)
     # and updates that omit it do not overwrite an existing product_type.
     product_type: str | None = None
+    # sales | materials — omitted → sales (retail-identical).
+    stock_bucket: str | None = None
 
 
 class ServiceDefinitionIn(BaseModel):
@@ -69,10 +71,20 @@ def list_products(
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=200),
     q: str = "",
+    stock_bucket: str | None = Query(default=None),
 ):
+    bucket = (stock_bucket or "").strip().lower() or None
+    if bucket and bucket not in ("sales", "materials"):
+        raise HTTPException(status_code=400, detail="stock_bucket must be 'sales' or 'materials'.")
     if q.strip():
-        return api_call(svc.search_products, q.strip(), page=page, page_size=page_size)
-    return api_call(svc.get_page, page=page, page_size=page_size)
+        return api_call(
+            svc.search_products,
+            q.strip(),
+            page=page,
+            page_size=page_size,
+            stock_bucket=bucket,
+        )
+    return api_call(svc.get_page, page=page, page_size=page_size, stock_bucket=bucket)
 
 
 @router.post("/products")
@@ -85,6 +97,7 @@ def add_product(body: ProductIn, svc: Annotated[InventoryService, Depends(get_in
         body.stock,
         body.min_stock,
         body.product_type or "storable",
+        body.stock_bucket or "sales",
     )
 
 
@@ -103,6 +116,7 @@ def update_product(
         stock=body.stock,
         min_stock=body.min_stock,
         product_type=body.product_type,
+        stock_bucket=body.stock_bucket,
     )
 
 

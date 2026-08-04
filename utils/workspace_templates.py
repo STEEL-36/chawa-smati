@@ -443,13 +443,33 @@ def resolve_industry_pack(industry: str | None, mode: str = "retail") -> dict[st
         pack = INDUSTRY_PACKS.get("other") or RETAIL_PACK
     out = deepcopy(pack)
     if mode == "hybrid":
-        # Hybrid: keep sales inventory posture unless template forced none → upgrade to sales
-        if out.get("inventory_mode") == "none":
-            out["inventory_mode"] = "sales"
-        else:
-            out["inventory_mode"] = "sales"
+        # Hybrid sells stocked products + services: sales inventory posture, show stock widgets.
+        out["inventory_mode"] = "sales"
         out["nav"]["hide"] = [h for h in out["nav"].get("hide", []) if h != "inventory"]
-        out["workflow"]["mixed_invoicing"] = True
+        prior_labels = dict(out.get("nav", {}).get("labels") or {})
+        prior_terms = dict(out.get("terminology") or {})
+        materials_label = str(
+            prior_labels.get("inventory")
+            or prior_terms.get("inventory")
+            or "Materials"
+        )
+        if materials_label in ("Inventory", "Products", "Product"):
+            materials_label = "Materials"
+        # Keep industry service labels, but restore retail inventory naming for sellable stock.
+        terms = dict(prior_terms)
+        for key in ("inventory", "product", "product_plural"):
+            terms[key] = DEFAULT_TERMINOLOGY[key]
+        terms["materials"] = materials_label
+        out["terminology"] = terms
+        labels = dict(prior_labels)
+        labels["inventory"] = "Inventory"
+        labels["materials"] = materials_label
+        out["nav"]["labels"] = labels
+        # Hybrid still uses BOM/materials for services when catalog is on, but stock sales are primary.
+        wf = dict(out.get("workflow") or {})
+        wf["mixed_invoicing"] = True
+        wf["split_stock_nav"] = True
+        out["workflow"] = wf
         out["dashboard"]["hide_widgets"] = [
             w for w in out["dashboard"].get("hide_widgets", []) if w != "stock"
         ]

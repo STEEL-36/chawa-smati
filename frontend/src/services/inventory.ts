@@ -10,6 +10,7 @@ export interface Product {
   margin?: number;
   is_low_stock?: boolean;
   product_type?: "storable" | "service" | string;
+  stock_bucket?: "sales" | "materials" | string;
   service_definition?: ServiceDefinition;
 }
 
@@ -65,9 +66,19 @@ export interface TransferRequest {
   }[];
 }
 
-export async function fetchProducts(page = 1, pageSize = 25, q = "") {
+export async function fetchProducts(
+  page = 1,
+  pageSize = 25,
+  q = "",
+  stockBucket?: "sales" | "materials" | string,
+) {
   const { data } = await api.get<ProductPage | Product[]>("/inventory/products", {
-    params: { page, page_size: pageSize, q },
+    params: {
+      page,
+      page_size: pageSize,
+      q,
+      ...(stockBucket ? { stock_bucket: stockBucket } : {}),
+    },
   });
   if (Array.isArray(data)) {
     return { items: data, total: data.length, page: 1, page_size: data.length, total_pages: 1 };

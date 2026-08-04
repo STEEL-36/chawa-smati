@@ -39,6 +39,29 @@ function healCorruptCache() {
 
 healCorruptCache();
 
+/** Load repo-root .env so API_PORT matches `python -m backend.run`. */
+function loadRootDotEnv() {
+  const envPath = path.join(frontendRoot, "..", ".env");
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
+loadRootDotEnv();
+
 const viteBin = path.join(frontendRoot, "node_modules", "vite", "bin", "vite.js");
 if (!fs.existsSync(viteBin)) {
   console.error("[tibaerp] vite is not installed. Run: npm install");
@@ -47,11 +70,16 @@ if (!fs.existsSync(viteBin)) {
 
 const host = process.env.VITE_DEV_HOST || process.env.HOST || "0.0.0.0";
 const port = process.env.VITE_DEV_PORT || "5173";
+const apiPort = process.env.API_PORT || process.env.PORT || "8000";
+const apiProxy =
+  (process.env.VITE_API_PROXY_TARGET || "").trim() ||
+  `http://127.0.0.1:${apiPort}`;
 const extra = process.argv.slice(2);
 const args = [viteBin, "--host", host, "--port", port, "--strictPort", ...extra];
 
 console.log(`[tibaerp] frontend root: ${frontendRoot}`);
 console.log(`[tibaerp] listening on http://${host}:${port}/`);
+console.log(`[tibaerp] API proxy → ${apiProxy} (set API_PORT to match backend.run)`);
 
 const child = spawn(process.execPath, args, {
   cwd: frontendRoot,

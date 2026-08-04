@@ -16,6 +16,7 @@ import {
 import PersonAddOutlinedIcon from "@mui/icons-material/PersonAddOutlined";
 import { register } from "@/services/auth";
 import BrandLogo from "@/components/BrandLogo";
+import { apiErrorMessage } from "@/utils/format";
 
 /** Mirrors ui/auth_views.py build_register. */
 export default function RegisterPage() {
@@ -37,10 +38,7 @@ export default function RegisterPage() {
       await register(form);
       navigate("/onboarding");
     } catch (err: unknown) {
-      setError(
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-          "Registration failed",
-      );
+      setError(apiErrorMessage(err, "Registration failed"));
     } finally {
       setLoading(false);
     }

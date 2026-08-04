@@ -64,8 +64,8 @@ def invoice_product_catalog(
 ):
     """Flet invoice form reads inventory catalog without requiring inventory module."""
     if q.strip():
-        return api_call(inv.search_products, q.strip())
-    return api_call(inv.get_page, page=page, page_size=page_size)
+        return api_call(inv.search_products, q.strip(), exclude_materials=True)
+    return api_call(inv.get_page, page=page, page_size=page_size, exclude_materials=True)
 
 
 @router.get("/{invoice_id}")

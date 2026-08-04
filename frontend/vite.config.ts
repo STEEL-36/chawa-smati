@@ -16,6 +16,42 @@ const configDir = fileURLToPath(new URL(".", import.meta.url));
 const rootDir = fs.realpathSync.native(configDir);
 const require = createRequire(import.meta.url);
 
+/** Load KEY=VALUE from repo-root .env into process.env (no override of existing). */
+function loadRootDotEnv(): void {
+  const envPath = path.join(rootDir, "..", ".env");
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
+loadRootDotEnv();
+
+/**
+ * Must match `python -m backend.run` (API_PORT → PORT → 8000).
+ * Override with API_PORT or VITE_API_PROXY_TARGET in repo-root .env.
+ */
+function resolveApiProxyTarget(): string {
+  const explicit = (process.env.VITE_API_PROXY_TARGET || "").trim();
+  if (explicit) return explicit.replace(/\/$/, "");
+  const port = String(process.env.API_PORT || process.env.PORT || "8000").trim();
+  return `http://127.0.0.1:${port}`;
+}
+
+const API_PROXY_TARGET = resolveApiProxyTarget();
+
 const CJS_INTEROP = ["prop-types", "react-is", "hoist-non-react-statics"] as const;
 
 function pkg(name: string) {
@@ -148,7 +184,8 @@ export default defineConfig({
     },
     proxy: {
       // Browser calls /api on the Vite host; Vite proxies to local API.
-      "/api": { target: "http://127.0.0.1:8002", changeOrigin: true },
+      // Target follows API_PORT (same default as `python -m backend.run`: 8000).
+      "/api": { target: API_PROXY_TARGET, changeOrigin: true },
     },
   },
 });

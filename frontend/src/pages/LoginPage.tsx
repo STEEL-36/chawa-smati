@@ -17,6 +17,7 @@ import LoginOutlinedIcon from "@mui/icons-material/LoginOutlined";
 import { login } from "@/services/auth";
 import { useAuthStore } from "@/store/authStore";
 import BrandLogo from "@/components/BrandLogo";
+import { apiErrorMessage } from "@/utils/format";
 
 /** Mirrors ui/auth_views.py build_login — same labels and MFA reveal behavior. */
 export default function LoginPage() {
@@ -39,10 +40,7 @@ export default function LoginPage() {
       if (data.requires_onboarding) navigate("/onboarding");
       else navigate("/app/dashboard");
     } catch (err: unknown) {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Login failed";
-      const text = String(msg);
+      const text = apiErrorMessage(err, "Login failed");
       if (text.toLowerCase().includes("mfa")) setShowMfa(true);
       setError(text);
     } finally {

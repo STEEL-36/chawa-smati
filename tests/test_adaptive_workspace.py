@@ -133,6 +133,55 @@ class AdaptiveWorkspaceTests(unittest.TestCase):
         self.assertTrue(t["job_cards"])
         self.assertEqual(t["inventory_mode"], "sales")
 
+    def test_hybrid_printing_keeps_inventory_label(self):
+        """Hybrid merchants sell products — nav/terminology must say Inventory, not Materials."""
+        service = resolve_industry_pack("printing_branding", "service")
+        self.assertEqual(service["terminology"]["inventory"], "Materials Store")
+        self.assertEqual(service["nav"]["labels"].get("inventory"), "Materials")
+
+        hybrid = resolve_industry_pack("printing_branding", "hybrid")
+        self.assertEqual(hybrid["inventory_mode"], "sales")
+        self.assertEqual(hybrid["terminology"]["inventory"], "Inventory")
+        self.assertEqual(hybrid["terminology"]["product"], "Product")
+        self.assertEqual(hybrid["terminology"]["product_plural"], "Products")
+        self.assertEqual(hybrid["terminology"].get("materials"), "Materials")
+        self.assertEqual(hybrid["nav"]["labels"].get("inventory"), "Inventory")
+        self.assertEqual(hybrid["nav"]["labels"].get("materials"), "Materials")
+        self.assertTrue(hybrid["workflow"].get("split_stock_nav"))
+        self.assertNotIn("inventory", hybrid["nav"].get("hide") or [])
+        # Service-side labels still industry-adapted
+        self.assertEqual(hybrid["nav"]["labels"].get("services"), "Production Jobs")
+
+    def test_retail_pack_no_split_stock_nav(self):
+        retail = resolve_industry_pack(None, "retail")
+        self.assertFalse(retail.get("workflow", {}).get("split_stock_nav"))
+        self.assertNotIn("materials", retail.get("nav", {}).get("labels") or {})
+
+    def test_stock_bucket_defaults_sales_and_filters(self):
+        org_id, user_id, _ = _seed_org_and_user()
+        auth = AuthService()
+        auth._organization_id = org_id
+        auth._user = MockUser(id=user_id, organization_id=org_id, role="admin")
+        inv = InventoryService(auth)
+        sale = inv.add_product("Sellable", 10.0, 4.0, 5, 1)
+        mat = inv.add_product("Ink Roll", 5.0, 2.0, 20, 2, stock_bucket="materials")
+        self.assertEqual(getattr(sale, "stock_bucket", None) or "sales", "sales")
+        self.assertEqual(mat.stock_bucket, "materials")
+        sales_page = inv.get_page(page=1, page_size=50, stock_bucket="sales")
+        mat_page = inv.get_page(page=1, page_size=50, stock_bucket="materials")
+        sales_names = {p.name for p in sales_page.items}
+        mat_names = {p.name for p in mat_page.items}
+        self.assertIn("Sellable", sales_names)
+        self.assertNotIn("Ink Roll", sales_names)
+        self.assertIn("Ink Roll", mat_names)
+        self.assertNotIn("Sellable", mat_names)
+        excluded = inv.get_page(page=1, page_size=50, exclude_materials=True)
+        excluded_names = {p.name for p in excluded.items}
+        self.assertIn("Sellable", excluded_names)
+        self.assertNotIn("Ink Roll", excluded_names)
+        svc = inv.add_product("Install", 50.0, 0.0, 0, 0, product_type="service", stock_bucket="materials")
+        self.assertEqual(svc.stock_bucket, "sales")
+
     def test_apply_workspace_template_persists(self):
         org_id, _, _ = _seed_org_and_user()
         apply_workspace_template(org_id, "service", "consultancy", source="onboarding")

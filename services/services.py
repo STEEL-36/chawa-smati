@@ -190,9 +190,21 @@ def _bp(r):
     p.created_at = r.created_at
     return p
 
+def _normalize_stock_bucket(value, *, default: str = "sales") -> str:
+    bucket = str(value if value is not None else default).strip().lower() or default
+    if bucket not in ("sales", "materials"):
+        raise ValueError("stock_bucket must be 'sales' or 'materials'.")
+    return bucket
+
+
 def _prod(r):
     from utils.service_definitions import parse_service_definition
 
+    raw_bucket = getattr(r, "stock_bucket", None) or "sales"
+    try:
+        bucket = _normalize_stock_bucket(raw_bucket)
+    except ValueError:
+        bucket = "sales"
     p = Product(
         r.name,
         r.price,
@@ -200,6 +212,7 @@ def _prod(r):
         r.stock,
         r.min_stock,
         product_type=getattr(r, "product_type", "storable") or "storable",
+        stock_bucket=bucket,
         initial_stock=int(getattr(r, "initial_stock", r.stock) or 0),
         service_definition=parse_service_definition(
             getattr(r, "service_definition_json", None)
@@ -1173,7 +1186,7 @@ class InventoryService:
     def __init__(self, auth: AuthService):
         self._auth = auth
 
-    def add_product(self, name, price, cost_price, stock, min_stock, product_type="storable"):
+    def add_product(self, name, price, cost_price, stock, min_stock, product_type="storable", stock_bucket="sales"):
         oid = _org_id(self._auth)
         name = name.strip()
         if not name:
@@ -1185,6 +1198,8 @@ class InventoryService:
         ptype = str(product_type or "storable").strip().lower() or "storable"
         if ptype not in ("storable", "service"):
             raise ValueError("product_type must be 'storable' or 'service'.")
+        # Service catalog items always live in the sales bucket.
+        bucket = _normalize_stock_bucket("sales" if ptype == "service" else stock_bucket)
         if ptype == "service":
             stock = 0
             min_stock = 0
@@ -1204,6 +1219,7 @@ class InventoryService:
                 initial_stock=int(stock),
                 min_stock=int(min_stock),
                 product_type=ptype,
+                stock_bucket=bucket,
             )
             db.add(row)
             db.flush()
@@ -1250,7 +1266,13 @@ class InventoryService:
                 or 0
             )
 
-    def get_page(self, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE) -> Page:
+    def get_page(
+        self,
+        page: int = 1,
+        page_size: int = DEFAULT_PAGE_SIZE,
+        stock_bucket: str | None = None,
+        exclude_materials: bool = False,
+    ) -> Page:
         oid = _org_id(self._auth)
         page = clamp_page(page)
         page_size = clamp_page_size(page_size)
@@ -1261,17 +1283,42 @@ class InventoryService:
                 .filter_by(organization_id=oid)
                 .order_by(ProductRow.name)
             )
+            if stock_bucket:
+                bucket = _normalize_stock_bucket(stock_bucket)
+                q = q.filter(ProductRow.stock_bucket == bucket)
+            elif exclude_materials:
+                q = q.filter(
+                    (ProductRow.stock_bucket == "sales")
+                    | (ProductRow.stock_bucket.is_(None))
+                )
             total = q.count()
             rows = q.offset(offset).limit(page_size).all()
             return Page(items=[_prod(r) for r in rows], total=total, page=page, page_size=page_size)
 
-    def search_products(self, query: str = "", limit: int = 50, page: int | None = None, page_size: int | None = None):
+    def search_products(
+        self,
+        query: str = "",
+        limit: int = 50,
+        page: int | None = None,
+        page_size: int | None = None,
+        stock_bucket: str | None = None,
+        exclude_materials: bool = False,
+    ):
         oid = _org_id(self._auth)
         q = (query or "").strip().lower()
         with get_session() as db:
             base = db.query(ProductRow).filter_by(organization_id=oid)
             if q:
                 base = base.filter(func.lower(ProductRow.name).contains(q))
+            if stock_bucket:
+                bucket = _normalize_stock_bucket(stock_bucket)
+                base = base.filter(ProductRow.stock_bucket == bucket)
+            elif exclude_materials:
+                # Treat missing/legacy as sales.
+                base = base.filter(
+                    (ProductRow.stock_bucket == "sales")
+                    | (ProductRow.stock_bucket.is_(None))
+                )
             base = base.order_by(ProductRow.name)
             
             if page is None and page_size is None:
@@ -1387,7 +1434,8 @@ class InventoryService:
             return _prod(r)
 
     def update_product(self, pid, name=None, price=None,
-                       cost_price=None, stock=None, min_stock=None, product_type=None):
+                       cost_price=None, stock=None, min_stock=None, product_type=None,
+                       stock_bucket=None):
         oid = _org_id(self._auth)
         with get_session() as db:
             r = db.get(ProductRow, pid)
@@ -1412,11 +1460,14 @@ class InventoryService:
                     raise ValueError("product_type must be 'storable' or 'service'.")
                 r.product_type = ptype
                 if ptype == "service":
+                    r.stock_bucket = "sales"
                     # Services do not track stock; clear thresholds without inventing movements.
                     if stock is None:
                         stock = 0
                     if min_stock is None:
                         min_stock = 0
+            if stock_bucket is not None and (getattr(r, "product_type", "storable") or "storable") != "service":
+                r.stock_bucket = _normalize_stock_bucket(stock_bucket)
             is_service = (getattr(r, "product_type", "storable") or "storable") != "storable"
             if stock is not None:
                 if is_service and int(stock) != 0:

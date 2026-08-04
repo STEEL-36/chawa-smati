@@ -17,7 +17,37 @@ export function formatDate(value?: string | null): string {
   return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString();
 }
 
-export function apiErrorMessage(err: unknown): string {
-  const ax = err as { response?: { data?: { detail?: string } }; message?: string };
-  return ax?.response?.data?.detail || ax?.message || "Request failed";
+export function apiErrorMessage(err: unknown, fallback = "Request failed"): string {
+  const ax = err as {
+    response?: { data?: { detail?: unknown; message?: unknown } };
+    message?: string;
+  };
+  const detail = ax?.response?.data?.detail ?? ax?.response?.data?.message;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const msg = (item as { msg?: unknown }).msg;
+          const loc = (item as { loc?: unknown }).loc;
+          const where = Array.isArray(loc)
+            ? loc.filter((p) => p !== "body").join(".")
+            : "";
+          if (typeof msg === "string" && msg.trim()) {
+            return where ? `${where}: ${msg}` : msg;
+          }
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (parts.length) return parts.join(" ");
+  }
+  if (detail && typeof detail === "object") {
+    const msg = (detail as { msg?: unknown; message?: unknown }).msg
+      ?? (detail as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim()) return msg;
+  }
+  if (typeof ax?.message === "string" && ax.message.trim()) return ax.message;
+  return fallback;
 }

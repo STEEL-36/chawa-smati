@@ -1429,6 +1429,9 @@ def migrate_erp_foundation():
                 conn.execute(text("UPDATE products SET product_type = 'storable' WHERE product_type IS NULL"))
             if "service_definition_json" not in cols:
                 conn.execute(text('ALTER TABLE "products" ADD COLUMN service_definition_json TEXT DEFAULT \'{}\''))
+            if "stock_bucket" not in cols:
+                conn.execute(text("ALTER TABLE \"products\" ADD COLUMN stock_bucket VARCHAR(20) DEFAULT 'sales'"))
+                conn.execute(text("UPDATE products SET stock_bucket = 'sales' WHERE stock_bucket IS NULL"))
 
         # 2. invoices column check
         if _table_exists(conn, "invoices"):
@@ -1455,6 +1458,19 @@ def ensure_product_service_definition_column():
         cols = _table_columns(conn, "products")
         if "service_definition_json" not in cols:
             conn.execute(text('ALTER TABLE "products" ADD COLUMN service_definition_json TEXT DEFAULT \'{}\''))
+
+
+def ensure_product_stock_bucket_column():
+    """Additive products.stock_bucket: sales | materials (default sales)."""
+    with engine.begin() as conn:
+        if not _table_exists(conn, "products"):
+            return
+        cols = _table_columns(conn, "products")
+        if "stock_bucket" not in cols:
+            conn.execute(
+                text("ALTER TABLE \"products\" ADD COLUMN stock_bucket VARCHAR(20) DEFAULT 'sales'")
+            )
+            conn.execute(text("UPDATE products SET stock_bucket = 'sales' WHERE stock_bucket IS NULL"))
 
 
 def ensure_job_card_workflow_column():

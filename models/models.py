@@ -129,6 +129,7 @@ class Product:
     name: str; price: float; cost_price: float
     stock: int; min_stock: int
     product_type: str = "storable"
+    stock_bucket: str = "sales"
     initial_stock: int = 0
     service_definition: dict = field(default_factory=dict)
     id: int = None
@@ -145,6 +146,10 @@ class Product:
         if self.stock < 0: raise ValueError("Stock cannot be negative.")
         if self.service_definition is None:
             self.service_definition = {}
+        bucket = str(self.stock_bucket or "sales").strip().lower() or "sales"
+        if bucket not in ("sales", "materials"):
+            bucket = "sales"
+        self.stock_bucket = bucket
 
 
 @dataclass

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Alert, Autocomplete, Box, Button, Chip, Divider, MenuItem, Stack, TextField, Typography,
 } from "@mui/material";
@@ -35,6 +36,19 @@ const xferCols = [
 
 export default function InventoryPage() {
   const qc = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const workspaceQEarly = useQuery({
+    queryKey: ["settings", "workspace"],
+    queryFn: fetchWorkspaceConfig,
+  });
+  const workspaceModeEarly = String(workspaceQEarly.data?.mode || "retail").toLowerCase();
+  const rawBucket = String(searchParams.get("bucket") || "").toLowerCase();
+  const stockBucket: "sales" | "materials" | undefined =
+    workspaceModeEarly === "hybrid"
+      ? (rawBucket === "materials" ? "materials" : "sales")
+      : undefined;
+  const isMaterialsBucket = stockBucket === "materials";
+
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -61,19 +75,36 @@ export default function InventoryPage() {
     queryKey: ["settings", "services"],
     queryFn: fetchServicesFlags,
   });
-  const workspaceQ = useQuery({
-    queryKey: ["settings", "workspace"],
-    queryFn: fetchWorkspaceConfig,
-  });
-  const catalogEnabled = Boolean(servicesFlagsQ.data?.catalog);
+  const workspaceQ = workspaceQEarly;
+  const catalogEnabled = Boolean(servicesFlagsQ.data?.catalog) && !isMaterialsBucket;
+  const workspaceMode = workspaceModeEarly;
   const inventoryMode = String(workspaceQ.data?.inventory_mode || "sales");
-  const termInv = String(workspaceQ.data?.terminology?.inventory || "");
-  const termProduct = String(workspaceQ.data?.terminology?.product || "Product");
-  const termProducts = String(workspaceQ.data?.terminology?.product_plural || "Products");
+  const termMaterials = String(
+    (workspaceQ.data?.terminology as { materials?: string } | undefined)?.materials
+      || workspaceQ.data?.nav?.labels?.materials
+      || "Materials",
+  );
+  const termInv = isMaterialsBucket
+    ? termMaterials
+    : workspaceMode === "hybrid"
+      ? "Inventory"
+      : String(workspaceQ.data?.terminology?.inventory || "");
+  const termProduct = isMaterialsBucket
+    ? (termMaterials.endsWith("s") ? termMaterials.slice(0, -1) : "Material")
+    : workspaceMode === "hybrid"
+      ? "Product"
+      : String(workspaceQ.data?.terminology?.product || "Product");
+  const termProducts = isMaterialsBucket
+    ? termMaterials
+    : workspaceMode === "hybrid"
+      ? "Products"
+      : String(workspaceQ.data?.terminology?.product_plural || "Products");
   const showPurchasing = workspaceQ.data?.workflow?.show_purchasing_widgets !== false
-    && inventoryMode !== "none";
-  const showWarehouse = Boolean(workspaceQ.data?.workflow?.show_warehouse_complexity)
-    || inventoryMode === "sales";
+    && inventoryMode !== "none"
+    && !isMaterialsBucket;
+  const showWarehouse = (Boolean(workspaceQ.data?.workflow?.show_warehouse_complexity)
+    || inventoryMode === "sales")
+    && !isMaterialsBucket;
   const invTitle =
     termInv
     || (inventoryMode === "internal"
@@ -81,14 +112,21 @@ export default function InventoryPage() {
       : inventoryMode === "none"
         ? "Catalog"
         : "Inventory");
-  const invFormTitle =
-    inventoryMode === "internal"
+  const invFormTitle = isMaterialsBucket
+    ? `Add / Edit ${termProduct}`
+    : inventoryMode === "internal"
       ? `Add / Edit ${termProduct} or Service`
       : `Add / Edit ${termProduct}`;
-  const invListTitle =
-    inventoryMode === "internal" ? `All ${termProducts} & Services` : `All ${termProducts}`;
-  const storableTypeLabel =
-    inventoryMode === "internal" ? `${termProduct} / Consumable (stocked)` : "Storable (inventory)";
+  const invListTitle = isMaterialsBucket
+    ? `All ${termProducts}`
+    : inventoryMode === "internal"
+      ? `All ${termProducts} & Services`
+      : `All ${termProducts}`;
+  const storableTypeLabel = isMaterialsBucket
+    ? `${termProduct} (own-use stock)`
+    : inventoryMode === "internal"
+      ? `${termProduct} / Consumable (stocked)`
+      : "Storable (inventory)";
 
   // Debounce typing so we don't hit the API on every keystroke
   useEffect(() => {
@@ -126,15 +164,36 @@ export default function InventoryPage() {
   const [receiveTokenPreview, setReceiveTokenPreview] = useState<TransferRequest | null>(null);
 
   const { data, isLoading, error: loadError } = useQuery({
-    queryKey: ["inventory", "products", page + 1, pageSize, search],
-    queryFn: () => fetchProducts(page + 1, pageSize, search),
+    queryKey: ["inventory", "products", page + 1, pageSize, search, stockBucket || "all"],
+    queryFn: () => fetchProducts(page + 1, pageSize, search, stockBucket),
   });
   // Full catalog for type-to-search (same pattern as Sales Product field)
   const catalogQ = useQuery({
-    queryKey: ["inventory", "products", "catalog-search"],
-    queryFn: () => fetchProducts(1, 200),
+    queryKey: ["inventory", "products", "catalog-search", stockBucket || "all"],
+    queryFn: () => fetchProducts(1, 200, "", stockBucket),
+  });
+  const materialsCatalogQ = useQuery({
+    queryKey: ["inventory", "products", "materials-bom"],
+    queryFn: () => fetchProducts(1, 200, "", "materials"),
+    enabled: catalogEnabled && !isMaterialsBucket,
+  });
+  const salesForBomQ = useQuery({
+    queryKey: ["inventory", "products", "sales-bom-fallback"],
+    queryFn: () => fetchProducts(1, 200, "", "sales"),
+    enabled: catalogEnabled && !isMaterialsBucket,
   });
   const catalog = catalogQ.data?.items ?? [];
+  const materialsOnly = (materialsCatalogQ.data?.items ?? []).filter(
+    (p) => (p.product_type || "storable") !== "service",
+  );
+  const salesStorable = (salesForBomQ.data?.items ?? catalog).filter(
+    (p) => (p.product_type || "storable") !== "service",
+  );
+  // Prefer Materials bucket; keep sales SKUs available for legacy BOMs.
+  const materialsCatalog = [
+    ...materialsOnly,
+    ...salesStorable.filter((p) => !materialsOnly.some((m) => m.id === p.id)),
+  ];
   const outgoingQ = useQuery({ queryKey: ["inventory", "transfers", "out"], queryFn: fetchOutgoingTransfers });
   const historyQ = useQuery({ queryKey: ["inventory", "transfers", "history"], queryFn: () => fetchTransferHistory() });
   const reportsQ = useQuery({ queryKey: ["inventory", "transfers", "reports"], queryFn: () => fetchTransferReports("all", 50) });
@@ -170,6 +229,15 @@ export default function InventoryPage() {
     setSuccess("");
   };
 
+  // Switching hybrid Inventory ↔ Materials resets the form and list page.
+  useEffect(() => {
+    clearForm();
+    setPage(0);
+    setSearchInput("");
+    setSearch("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional on bucket change only
+  }, [stockBucket]);
+
   const parseMaterialsCsv = (csv: string) =>
     csv
       .split(",")
@@ -186,14 +254,17 @@ export default function InventoryPage() {
 
   const saveMut = useMutation({
     mutationFn: async () => {
-      const payload = catalogEnabled
+      const productType = isMaterialsBucket ? "storable" : form.product_type;
+      const bucket = stockBucket || "sales";
+      const payload = catalogEnabled || isMaterialsBucket
         ? {
             name: form.name,
             price: form.price,
             cost_price: form.cost_price,
-            stock: form.product_type === "service" ? 0 : form.stock,
-            min_stock: form.product_type === "service" ? 0 : form.min_stock,
-            product_type: form.product_type,
+            stock: productType === "service" ? 0 : form.stock,
+            min_stock: productType === "service" ? 0 : form.min_stock,
+            product_type: productType,
+            stock_bucket: productType === "service" ? "sales" : bucket,
           }
         : {
             name: form.name,
@@ -201,11 +272,12 @@ export default function InventoryPage() {
             cost_price: form.cost_price,
             stock: form.stock,
             min_stock: form.min_stock,
+            ...(stockBucket ? { stock_bucket: stockBucket } : {}),
           };
       const saved = editingId
         ? await updateProduct(editingId, payload)
         : await createProduct(payload);
-      if (catalogEnabled && form.product_type === "service" && saved?.id) {
+      if (catalogEnabled && !isMaterialsBucket && productType === "service" && saved?.id) {
         await saveServiceDefinition(saved.id, {
           required_materials: parseMaterialsCsv(form.required_materials_csv),
           optional_materials: [],
@@ -506,11 +578,35 @@ export default function InventoryPage() {
                   sx={{ width: { xs: "100%", sm: 160 } }}
                 />
               </Stack>
+              <Autocomplete
+                multiple
+                options={materialsCatalog}
+                getOptionLabel={(o) => `${o.name} (#${o.id})`}
+                value={materialsCatalog.filter((p) =>
+                  parseMaterialsCsv(form.required_materials_csv).some((m) => m.product_id === p.id),
+                )}
+                onChange={(_e, selected) => {
+                  const existing = parseMaterialsCsv(form.required_materials_csv);
+                  const qtyById = Object.fromEntries(existing.map((m) => [m.product_id, m.qty]));
+                  const next = selected
+                    .filter((p) => p.id != null)
+                    .map((p) => `${p.id}:${qtyById[p.id!] ?? 1}`)
+                    .join(", ");
+                  setForm({ ...form, required_materials_csv: next });
+                }}
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    label={`Required materials (${termMaterials})`}
+                    helperText="Prefers Materials-bucket stock. Legacy sales SKUs still work if already on the BOM."
+                  />
+                )}
+              />
               <TextField
-                label="Required materials (productId:qty, …)"
+                label="Materials qty (productId:qty, …)"
                 value={form.required_materials_csv}
                 onChange={(e) => setForm({ ...form, required_materials_csv: e.target.value })}
-                helperText="Storable product IDs only. Example: 12:2, 15:1"
+                helperText="Adjust quantities here. Example: 12:2, 15:1"
                 fullWidth
               />
             </Stack>

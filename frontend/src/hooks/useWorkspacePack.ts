@@ -66,7 +66,7 @@ export function useWorkspacePack() {
     workflow,
     process,
     recommendations,
-    term: (key: keyof WorkspaceTerminology, fallback?: string) =>
-      terminology[key] || fallback || DEFAULT_TERMS[key] || key,
+    term: (key: keyof WorkspaceTerminology, fallback?: string): string =>
+      String(terminology[key] || fallback || DEFAULT_TERMS[key] || key),
   };
 }
