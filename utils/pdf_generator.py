@@ -97,7 +97,7 @@ def _resolve_logo(logo_path: str, max_w: float = 48 * mm, max_h: float = 16 * mm
     return None
 
 
-def _make_qr_image(data: str, size_mm: float = 28 * mm):
+def _make_qr_image(data: str, size_mm: float = 30 * mm):
     """Build a ReportLab Image for a QR code (local qrcode lib, else qrserver)."""
     import tempfile
     from urllib.parse import quote_plus
@@ -110,7 +110,14 @@ def _make_qr_image(data: str, size_mm: float = 28 * mm):
     try:
         import qrcode
 
-        qr = qrcode.QRCode(version=None, box_size=6, border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+        # Use a higher internal pixel density + stronger error correction.
+        # This makes long invoice-verify URLs more reliably scannable from printed PDFs.
+        qr = qrcode.QRCode(
+            version=None,
+            box_size=10,
+            border=4,
+            error_correction=qrcode.constants.ERROR_CORRECT_H,
+        )
         qr.add_data(raw)
         qr.make(fit=True)
         img = qr.make_image(fill_color="black", back_color="white")

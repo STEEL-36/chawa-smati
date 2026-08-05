@@ -35,8 +35,17 @@ def financial_report(
     interval: str = Query("day", description="day | week | month | year | custom"),
     start: date | None = Query(None, description="Start date (required for custom)"),
     end: date | None = Query(None, description="End date (required for custom)"),
+    business_line: str | None = Query(
+        None, description="inventory | service | combined (hybrid filter)"
+    ),
 ):
-    return api_call(svc.financial_report, interval=interval, start=start, end=end)
+    return api_call(
+        svc.financial_report,
+        interval=interval,
+        start=start,
+        end=end,
+        business_line=business_line,
+    )
 
 
 @router.get("/low-stock")

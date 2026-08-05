@@ -79,12 +79,14 @@ export async function fetchFinancialReport(params: {
   interval: FinancialInterval;
   start?: string;
   end?: string;
+  business_line?: "inventory" | "service" | "combined";
 }) {
   const { data } = await api.get<FinancialReport>("/dashboard/financial-report", {
     params: {
       interval: params.interval,
       ...(params.start ? { start: params.start } : {}),
       ...(params.end ? { end: params.end } : {}),
+      ...(params.business_line ? { business_line: params.business_line } : {}),
     },
   });
   return data;
@@ -94,9 +96,17 @@ export function useFinancialReport(params: {
   interval: FinancialInterval;
   start?: string;
   end?: string;
+  business_line?: "inventory" | "service" | "combined";
 }) {
   return useQuery({
-    queryKey: ["dashboard", "financial-report", params.interval, params.start, params.end],
+    queryKey: [
+      "dashboard",
+      "financial-report",
+      params.interval,
+      params.start,
+      params.end,
+      params.business_line || "combined",
+    ],
     queryFn: () => fetchFinancialReport(params),
     enabled: params.interval !== "custom" || Boolean(params.start && params.end),
   });

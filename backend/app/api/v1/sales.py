@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from backend.app.api.helpers import api_call
@@ -76,11 +76,26 @@ def sales_product_catalog(
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=200),
     q: str = "",
+    product_type: str | None = Query(None, description="storable | service"),
 ):
     """Flet sales form reads inventory catalog without requiring inventory module."""
+    ptype = (product_type or "").strip().lower() or None
+    if ptype and ptype not in ("storable", "service"):
+        raise HTTPException(status_code=400, detail="product_type must be 'storable' or 'service'.")
     if q.strip():
-        return api_call(inv.search_products, q.strip(), exclude_materials=True)
-    return api_call(inv.get_page, page=page, page_size=page_size, exclude_materials=True)
+        return api_call(
+            inv.search_products,
+            q.strip(),
+            exclude_materials=True,
+            product_type=ptype,
+        )
+    return api_call(
+        inv.get_page,
+        page=page,
+        page_size=page_size,
+        exclude_materials=True,
+        product_type=ptype,
+    )
 
 
 @router.get("/discount-requests")

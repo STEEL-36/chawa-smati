@@ -71,6 +71,7 @@ export async function fetchProducts(
   pageSize = 25,
   q = "",
   stockBucket?: "sales" | "materials" | string,
+  productType?: "storable" | "service" | string,
 ) {
   const { data } = await api.get<ProductPage | Product[]>("/inventory/products", {
     params: {
@@ -78,6 +79,7 @@ export async function fetchProducts(
       page_size: pageSize,
       q,
       ...(stockBucket ? { stock_bucket: stockBucket } : {}),
+      ...(productType ? { product_type: productType } : {}),
     },
   });
   if (Array.isArray(data)) {

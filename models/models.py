@@ -41,6 +41,14 @@ EXPENSE_CATEGORIES = [
     "Marketing","Transport","Maintenance","Other",
 ]
 
+# Hybrid finance: tag expenses to inventory, service, or both (shared).
+EXPENSE_BUSINESS_LINES = ("inventory", "service", "shared")
+EXPENSE_BUSINESS_LINE_LABELS = {
+    "inventory": "Inventory",
+    "service": "Service",
+    "shared": "Both",
+}
+
 ACCOUNT_TYPES = ["asset","liability","equity","revenue","expense"]
 CURRENCIES = ["USD","TZS","KES","UGX","ZAR","NGN","GHS","EUR","GBP","INR"]
 TIMEZONES = [
@@ -159,6 +167,7 @@ class Sale:
     customer_id: Optional[int] = None
     invoice_id: Optional[int] = None
     created_by: int = None
+    product_type: str = "storable"  # storable | service
     id: int = None
     created_at: datetime = field(default_factory=datetime.now)
 
@@ -196,11 +205,16 @@ class Expense:
     created_by: int = None
     id: int = None
     created_at: datetime = field(default_factory=datetime.now)
+    business_line: str = "shared"
 
     def __post_init__(self):
         if not self.title.strip(): raise ValueError("Title required.")
         if self.amount <= 0: raise ValueError("Amount must be > 0.")
         if self.category not in EXPENSE_CATEGORIES: self.category = "Other"
+        line = str(self.business_line or "shared").strip().lower() or "shared"
+        if line not in EXPENSE_BUSINESS_LINES:
+            line = "shared"
+        self.business_line = line
 
 
 @dataclass

@@ -22,6 +22,7 @@ import RestaurantMenuOutlinedIcon from "@mui/icons-material/RestaurantMenuOutlin
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import CategoryOutlinedIcon from "@mui/icons-material/CategoryOutlined";
 import HandymanOutlinedIcon from "@mui/icons-material/HandymanOutlined";
+import MiscellaneousServicesOutlinedIcon from "@mui/icons-material/MiscellaneousServicesOutlined";
 import LogoutIcon from "@mui/icons-material/Logout";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
 import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
@@ -47,6 +48,8 @@ const NAV: Array<{
   hideWhenNoInventory?: boolean;
   /** Hybrid stock split: sales | materials */
   stockBucket?: "sales" | "materials";
+  /** Catalog split: storable inventory vs sellable services */
+  productType?: "storable" | "service";
 }> = [
   { path: "/app/dashboard", label: "Dashboard", icon: <DashboardOutlinedIcon fontSize="small" />, module: "dashboard", mobileKey: "dashboard" },
   { path: "/app/manager", label: "Manager Ops", icon: <AdminPanelSettingsOutlinedIcon fontSize="small" />, module: "manager" },
@@ -120,6 +123,10 @@ export default function AppLayout() {
       || navLabels.materials
       || "Materials",
   );
+  const termServiceCatalog = String(
+    navLabels.service_catalog || "Service Catalog",
+  );
+  const catalogEnabled = Boolean((servicesFlags as Record<string, boolean>).catalog);
 
   const isRestaurant = (() => {
     const bt = String(profile?.business_type ?? "").trim().toLowerCase();
@@ -161,6 +168,7 @@ export default function AppLayout() {
                 path: "/app/inventory?bucket=sales",
                 label: "Inventory",
                 stockBucket: "sales" as const,
+                productType: "storable" as const,
                 icon: <Inventory2OutlinedIcon fontSize="small" />,
               },
               {
@@ -168,21 +176,71 @@ export default function AppLayout() {
                 path: "/app/inventory?bucket=materials",
                 label: termMaterials,
                 stockBucket: "materials" as const,
+                productType: "storable" as const,
                 mobileKey: undefined,
                 icon: <CategoryOutlinedIcon fontSize="small" />,
               },
             ];
           })
-        : filtered;
-    if (!navBoost.length) return withHybridSplit;
+        : filtered.map((item) =>
+            item.module === "inventory" && catalogEnabled
+              ? { ...item, path: "/app/inventory", productType: "storable" as const }
+              : item,
+          );
+    const withCatalogSplit = catalogEnabled
+      ? withHybridSplit.flatMap((item) => {
+          if (item.module !== "inventory" || item.stockBucket === "materials") return [item];
+          if (item.productType === "service") return [item];
+          const servicePath =
+            workspaceMode === "hybrid"
+              ? "/app/inventory?bucket=sales&type=service"
+              : "/app/inventory?type=service";
+          // Insert Service Catalog immediately after the sales inventory item.
+          if (item.stockBucket === "sales" || !item.stockBucket) {
+            return [
+              { ...item, productType: "storable" as const },
+              {
+                ...item,
+                path: servicePath,
+                label: termServiceCatalog,
+                productType: "service" as const,
+                stockBucket: item.stockBucket,
+                mobileKey: undefined,
+                hideWhenNoInventory: false,
+                icon: <MiscellaneousServicesOutlinedIcon fontSize="small" />,
+              },
+            ];
+          }
+          return [item];
+        })
+      : withHybridSplit;
+    // Pure service workspaces hide Inventory nav — still expose Service Catalog.
+    const withServiceOnly =
+      catalogEnabled && hideInventoryNav && !withCatalogSplit.some((i) => i.productType === "service")
+        ? [
+            ...withCatalogSplit,
+            {
+              path: "/app/inventory?type=service",
+              label: termServiceCatalog,
+              icon: <MiscellaneousServicesOutlinedIcon fontSize="small" />,
+              module: "inventory",
+              productType: "service" as const,
+              stockBucket: undefined,
+              mobileKey: undefined,
+              servicesFlag: undefined,
+              hideWhenNoInventory: false,
+            },
+          ]
+        : withCatalogSplit;
+    if (!navBoost.length) return withServiceOnly;
     const boostRank = (mod: string) => {
       const i = navBoost.indexOf(mod);
       return i >= 0 ? i : navBoost.length + 50;
     };
-    return [...withHybridSplit].sort((a, b) => {
+    return [...withServiceOnly].sort((a, b) => {
       const da = boostRank(a.module) - boostRank(b.module);
       if (da !== 0) return da;
-      return withHybridSplit.indexOf(a) - withHybridSplit.indexOf(b);
+      return withServiceOnly.indexOf(a) - withServiceOnly.indexOf(b);
     });
   })();
   const mobileTabs = MOBILE_TABS.filter(
@@ -249,16 +307,20 @@ export default function AppLayout() {
       </Typography>
       <List dense sx={{ flex: 1, overflow: "auto", py: 0.5 }}>
         {visibleNav.map((item) => {
-          const bucketParam = new URLSearchParams(location.search).get("bucket");
-          const isSelected = item.stockBucket
+          const params = new URLSearchParams(location.search);
+          const bucketParam = params.get("bucket");
+          const typeParam = (params.get("type") || "storable").toLowerCase();
+          const itemType = item.productType || "storable";
+          const isSelected = item.module === "inventory"
             ? location.pathname.startsWith("/app/inventory")
-              && (bucketParam || "sales") === item.stockBucket
-            : item.module === "inventory"
-              ? location.pathname.startsWith("/app/inventory") && workspaceMode !== "hybrid"
-              : location.pathname.startsWith(item.path);
+              && (item.stockBucket
+                ? (bucketParam || "sales") === item.stockBucket
+                : workspaceMode !== "hybrid" || !bucketParam || bucketParam === "sales")
+              && typeParam === itemType
+            : location.pathname.startsWith(item.path);
           return (
             <ListItemButton
-              key={`${item.path}:${item.stockBucket || ""}`}
+              key={`${item.path}:${item.stockBucket || ""}:${item.productType || ""}`}
               selected={isSelected}
               onClick={() => {
                 navigate(item.path);
@@ -271,7 +333,9 @@ export default function AppLayout() {
               </ListItemIcon>
               <ListItemText
                 primary={
-                  item.stockBucket === "materials"
+                  item.productType === "service"
+                    ? termServiceCatalog
+                    : item.stockBucket === "materials"
                     ? termMaterials
                     : item.stockBucket === "sales"
                       ? "Inventory"
@@ -426,21 +490,27 @@ export default function AppLayout() {
             </Box>
             <List dense>
               {visibleNav.map((item) => {
-                const bucketParam = new URLSearchParams(location.search).get("bucket");
-                const selected = item.stockBucket
+                const params = new URLSearchParams(location.search);
+                const bucketParam = params.get("bucket");
+                const typeParam = (params.get("type") || "storable").toLowerCase();
+                const itemType = item.productType || "storable";
+                const selected = item.module === "inventory"
                   ? location.pathname.startsWith("/app/inventory")
-                    && (bucketParam || "sales") === item.stockBucket
-                  : item.module === "inventory"
-                    ? location.pathname.startsWith("/app/inventory") && workspaceMode !== "hybrid"
-                    : location.pathname.startsWith(item.path);
+                    && (item.stockBucket
+                      ? (bucketParam || "sales") === item.stockBucket
+                      : workspaceMode !== "hybrid" || !bucketParam || bucketParam === "sales")
+                    && typeParam === itemType
+                  : location.pathname.startsWith(item.path);
                 return (
                   <ListItemButton
-                    key={`${item.path}:${item.stockBucket || ""}`}
+                    key={`${item.path}:${item.stockBucket || ""}:${item.productType || ""}`}
                     selected={selected}
                     onClick={() => navigate(item.path)}
                     sx={{ justifyContent: "center", px: 1 }}
                     title={
-                      item.stockBucket === "materials"
+                      item.productType === "service"
+                        ? termServiceCatalog
+                        : item.stockBucket === "materials"
                         ? termMaterials
                         : item.stockBucket === "sales"
                           ? "Inventory"

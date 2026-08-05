@@ -48,6 +48,8 @@ export default function InventoryPage() {
       ? (rawBucket === "materials" ? "materials" : "sales")
       : undefined;
   const isMaterialsBucket = stockBucket === "materials";
+  const rawType = String(searchParams.get("type") || "").toLowerCase();
+  const catalogView = rawType === "service";
 
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
@@ -77,6 +79,10 @@ export default function InventoryPage() {
   });
   const workspaceQ = workspaceQEarly;
   const catalogEnabled = Boolean(servicesFlagsQ.data?.catalog) && !isMaterialsBucket;
+  const isServiceCatalog = catalogEnabled && catalogView;
+  const listProductType: "storable" | "service" | undefined = catalogEnabled
+    ? (isServiceCatalog ? "service" : "storable")
+    : undefined;
   const workspaceMode = workspaceModeEarly;
   const inventoryMode = String(workspaceQ.data?.inventory_mode || "sales");
   const termMaterials = String(
@@ -84,27 +90,37 @@ export default function InventoryPage() {
       || workspaceQ.data?.nav?.labels?.materials
       || "Materials",
   );
-  const termInv = isMaterialsBucket
+  const termService = String(workspaceQ.data?.terminology?.service || "Service");
+  const termServices = String(workspaceQ.data?.terminology?.service_plural || "Services");
+  const termInv = isServiceCatalog
+    ? `${termService} Catalog`
+    : isMaterialsBucket
     ? termMaterials
     : workspaceMode === "hybrid"
       ? "Inventory"
       : String(workspaceQ.data?.terminology?.inventory || "");
-  const termProduct = isMaterialsBucket
+  const termProduct = isServiceCatalog
+    ? termService
+    : isMaterialsBucket
     ? (termMaterials.endsWith("s") ? termMaterials.slice(0, -1) : "Material")
     : workspaceMode === "hybrid"
       ? "Product"
       : String(workspaceQ.data?.terminology?.product || "Product");
-  const termProducts = isMaterialsBucket
+  const termProducts = isServiceCatalog
+    ? termServices
+    : isMaterialsBucket
     ? termMaterials
     : workspaceMode === "hybrid"
       ? "Products"
       : String(workspaceQ.data?.terminology?.product_plural || "Products");
   const showPurchasing = workspaceQ.data?.workflow?.show_purchasing_widgets !== false
     && inventoryMode !== "none"
-    && !isMaterialsBucket;
+    && !isMaterialsBucket
+    && !isServiceCatalog;
   const showWarehouse = (Boolean(workspaceQ.data?.workflow?.show_warehouse_complexity)
     || inventoryMode === "sales")
-    && !isMaterialsBucket;
+    && !isMaterialsBucket
+    && !isServiceCatalog;
   const invTitle =
     termInv
     || (inventoryMode === "internal"
@@ -112,21 +128,8 @@ export default function InventoryPage() {
       : inventoryMode === "none"
         ? "Catalog"
         : "Inventory");
-  const invFormTitle = isMaterialsBucket
-    ? `Add / Edit ${termProduct}`
-    : inventoryMode === "internal"
-      ? `Add / Edit ${termProduct} or Service`
-      : `Add / Edit ${termProduct}`;
-  const invListTitle = isMaterialsBucket
-    ? `All ${termProducts}`
-    : inventoryMode === "internal"
-      ? `All ${termProducts} & Services`
-      : `All ${termProducts}`;
-  const storableTypeLabel = isMaterialsBucket
-    ? `${termProduct} (own-use stock)`
-    : inventoryMode === "internal"
-      ? `${termProduct} / Consumable (stocked)`
-      : "Storable (inventory)";
+  const invFormTitle = `Add / Edit ${termProduct}`;
+  const invListTitle = `All ${termProducts}`;
 
   // Debounce typing so we don't hit the API on every keystroke
   useEffect(() => {
@@ -164,23 +167,23 @@ export default function InventoryPage() {
   const [receiveTokenPreview, setReceiveTokenPreview] = useState<TransferRequest | null>(null);
 
   const { data, isLoading, error: loadError } = useQuery({
-    queryKey: ["inventory", "products", page + 1, pageSize, search, stockBucket || "all"],
-    queryFn: () => fetchProducts(page + 1, pageSize, search, stockBucket),
+    queryKey: ["inventory", "products", page + 1, pageSize, search, stockBucket || "all", listProductType || "all"],
+    queryFn: () => fetchProducts(page + 1, pageSize, search, stockBucket, listProductType),
   });
   // Full catalog for type-to-search (same pattern as Sales Product field)
   const catalogQ = useQuery({
-    queryKey: ["inventory", "products", "catalog-search", stockBucket || "all"],
-    queryFn: () => fetchProducts(1, 200, "", stockBucket),
+    queryKey: ["inventory", "products", "catalog-search", stockBucket || "all", listProductType || "all"],
+    queryFn: () => fetchProducts(1, 200, "", stockBucket, listProductType),
   });
   const materialsCatalogQ = useQuery({
     queryKey: ["inventory", "products", "materials-bom"],
-    queryFn: () => fetchProducts(1, 200, "", "materials"),
-    enabled: catalogEnabled && !isMaterialsBucket,
+    queryFn: () => fetchProducts(1, 200, "", "materials", "storable"),
+    enabled: isServiceCatalog,
   });
   const salesForBomQ = useQuery({
     queryKey: ["inventory", "products", "sales-bom-fallback"],
-    queryFn: () => fetchProducts(1, 200, "", "sales"),
-    enabled: catalogEnabled && !isMaterialsBucket,
+    queryFn: () => fetchProducts(1, 200, "", "sales", "storable"),
+    enabled: isServiceCatalog,
   });
   const catalog = catalogQ.data?.items ?? [];
   const materialsOnly = (materialsCatalogQ.data?.items ?? []).filter(
@@ -222,21 +225,28 @@ export default function InventoryPage() {
   const clearForm = () => {
     setEditingId(null);
     setForm({
-      name: "", price: 0, cost_price: 0, stock: 0, min_stock: 5, product_type: "storable",
-      estimated_duration_minutes: "", estimated_labour_hours: "", required_materials_csv: "",
+      name: "",
+      price: 0,
+      cost_price: 0,
+      stock: 0,
+      min_stock: isServiceCatalog ? 0 : 5,
+      product_type: isServiceCatalog ? "service" : "storable",
+      estimated_duration_minutes: "",
+      estimated_labour_hours: "",
+      required_materials_csv: "",
     });
     setError("");
     setSuccess("");
   };
 
-  // Switching hybrid Inventory ↔ Materials resets the form and list page.
+  // Switching hybrid Inventory ↔ Materials / Service Catalog resets the form and list page.
   useEffect(() => {
     clearForm();
     setPage(0);
     setSearchInput("");
     setSearch("");
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional on bucket change only
-  }, [stockBucket]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional on bucket/type change only
+  }, [stockBucket, isServiceCatalog]);
 
   const parseMaterialsCsv = (csv: string) =>
     csv
@@ -254,13 +264,19 @@ export default function InventoryPage() {
 
   const saveMut = useMutation({
     mutationFn: async () => {
-      const productType = isMaterialsBucket ? "storable" : form.product_type;
+      const productType = isMaterialsBucket
+        ? "storable"
+        : isServiceCatalog
+          ? "service"
+          : catalogEnabled
+            ? "storable"
+            : form.product_type;
       const bucket = stockBucket || "sales";
       const payload = catalogEnabled || isMaterialsBucket
         ? {
             name: form.name,
             price: form.price,
-            cost_price: form.cost_price,
+            cost_price: productType === "service" ? 0 : form.cost_price,
             stock: productType === "service" ? 0 : form.stock,
             min_stock: productType === "service" ? 0 : form.min_stock,
             product_type: productType,
@@ -277,7 +293,7 @@ export default function InventoryPage() {
       const saved = editingId
         ? await updateProduct(editingId, payload)
         : await createProduct(payload);
-      if (catalogEnabled && !isMaterialsBucket && productType === "service" && saved?.id) {
+      if (isServiceCatalog && productType === "service" && saved?.id) {
         await saveServiceDefinition(saved.id, {
           required_materials: parseMaterialsCsv(form.required_materials_csv),
           optional_materials: [],
@@ -344,6 +360,9 @@ export default function InventoryPage() {
 
   const isPriceDirty = (r: Product) => {
     const d = draftFor(r);
+    if (isServiceCatalog || r.product_type === "service") {
+      return Number(d.price) !== Number(r.price);
+    }
     return Number(d.price) !== Number(r.price) || Number(d.cost_price) !== Number(r.cost_price ?? 0);
   };
 
@@ -351,9 +370,10 @@ export default function InventoryPage() {
     if (!r.id) return;
     const d = draftFor(r);
     const price = Number(d.price);
-    const cost_price = Number(d.cost_price);
-    if (Number.isNaN(price) || Number.isNaN(cost_price) || price < 0 || cost_price < 0) {
-      setError("Price and cost must be valid numbers ≥ 0.");
+    const isService = isServiceCatalog || r.product_type === "service";
+    const cost_price = isService ? 0 : Number(d.cost_price);
+    if (Number.isNaN(price) || price < 0 || Number.isNaN(cost_price) || cost_price < 0) {
+      setError(isService ? "Sell price must be a valid number ≥ 0." : "Price and cost must be valid numbers ≥ 0.");
       return;
     }
     if (!isPriceDirty(r)) {
@@ -511,34 +531,17 @@ export default function InventoryPage() {
               onChange={(e) => setForm({ ...form, price: +e.target.value })}
               sx={{ width: { xs: "100%", sm: 140 } }}
             />
-            <TextField
-              label="Cost Price"
-              type="number"
-              value={form.cost_price}
-              onChange={(e) => setForm({ ...form, cost_price: +e.target.value })}
-              sx={{ width: { xs: "100%", sm: 140 } }}
-            />
-            {catalogEnabled && (
+            {!isServiceCatalog && (
               <TextField
-                select
-                label="Type"
-                value={form.product_type}
-                onChange={(e) => {
-                  const product_type = e.target.value as "storable" | "service";
-                  setForm({
-                    ...form,
-                    product_type,
-                    ...(product_type === "service" ? { stock: 0, min_stock: 0 } : {}),
-                  });
-                }}
-                sx={{ width: { xs: "100%", sm: 160 } }}
-              >
-                <MenuItem value="storable">{storableTypeLabel}</MenuItem>
-                <MenuItem value="service">Service (no stock)</MenuItem>
-              </TextField>
+                label="Cost Price"
+                type="number"
+                value={form.cost_price}
+                onChange={(e) => setForm({ ...form, cost_price: +e.target.value })}
+                sx={{ width: { xs: "100%", sm: 140 } }}
+              />
             )}
           </Stack>
-          {(!catalogEnabled || form.product_type === "storable") && (
+          {(!isServiceCatalog && (!catalogEnabled || form.product_type === "storable" || listProductType === "storable")) && (
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2} flexWrap="wrap">
             <TextField
               label="Stock"
@@ -556,11 +559,10 @@ export default function InventoryPage() {
             />
           </Stack>
           )}
-          {catalogEnabled && form.product_type === "service" && (
+          {isServiceCatalog && (
             <Stack spacing={1.5}>
               <Typography variant="caption" color="text.secondary">
-                Service items do not affect inventory stock or reorder alerts.
-                Required materials (internal inventory mode) are consumed when the service is sold.
+                Service catalog items have no stock levels. Link materials below if the service consumes supplies when sold.
               </Typography>
               <Stack direction={{ xs: "column", sm: "row" }} spacing={2} flexWrap="wrap">
                 <TextField
@@ -870,7 +872,7 @@ export default function InventoryPage() {
           />
         <DataTable<Product>
           columns={[
-            { id: "name", label: "Product" },
+            { id: "name", label: isServiceCatalog ? termProduct : "Product" },
             {
               id: "price",
               label: "Sell price",
@@ -894,35 +896,49 @@ export default function InventoryPage() {
                 />
               ),
             },
-            {
-              id: "cost_price",
-              label: "Cost",
-              align: "right",
-              render: (r) => (
-                <TextField
-                  type="number"
-                  size="small"
-                  value={draftFor(r).cost_price}
-                  disabled={priceMut.isPending}
-                  onChange={(e) => setDraftField(r, "cost_price", e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      saveRowPrice(r);
-                    }
-                  }}
-                  inputProps={{ min: 0, step: "0.01" }}
-                  sx={{ width: 120 }}
-                  InputProps={{ sx: { fontSize: 13 } }}
-                />
-              ),
-            },
-            { id: "stock", label: "Stock", align: "right", render: (r) => (
-              catalogEnabled && r.product_type === "service"
-                ? <Chip size="small" label="Service" variant="outlined" color="info" />
-                : <Chip size="small" label={r.stock} color={r.is_low_stock ? "warning" : "default"} />
-            ) },
-            { id: "min_stock", label: "Min", align: "right", render: (r) => (catalogEnabled && r.product_type === "service" ? "—" : String(r.min_stock ?? "")) },
+            ...(!isServiceCatalog
+              ? [
+                  {
+                    id: "cost_price",
+                    label: "Cost",
+                    align: "right" as const,
+                    render: (r: Product) => (
+                      <TextField
+                        type="number"
+                        size="small"
+                        value={draftFor(r).cost_price}
+                        disabled={priceMut.isPending}
+                        onChange={(e) => setDraftField(r, "cost_price", e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            saveRowPrice(r);
+                          }
+                        }}
+                        inputProps={{ min: 0, step: "0.01" }}
+                        sx={{ width: 120 }}
+                        InputProps={{ sx: { fontSize: 13 } }}
+                      />
+                    ),
+                  },
+                  {
+                    id: "stock",
+                    label: "Stock",
+                    align: "right" as const,
+                    render: (r: Product) => (
+                      r.product_type === "service"
+                        ? <Chip size="small" label="Service" variant="outlined" color="info" />
+                        : <Chip size="small" label={r.stock} color={r.is_low_stock ? "warning" : "default"} />
+                    ),
+                  },
+                  {
+                    id: "min_stock",
+                    label: "Min",
+                    align: "right" as const,
+                    render: (r: Product) => (r.product_type === "service" ? "—" : String(r.min_stock ?? "")),
+                  },
+                ]
+              : []),
             {
               id: "actions", label: "", align: "right",
               render: (r) => (
@@ -937,7 +953,7 @@ export default function InventoryPage() {
                     Save price
                   </Button>
                   <Button size="small" onClick={() => startEdit(r)}>Edit</Button>
-                  {!(catalogEnabled && r.product_type === "service") && (
+                  {!isServiceCatalog && r.product_type !== "service" && (
                     <Button size="small" onClick={() => setStockDlg({ id: r.id!, stock: r.stock })}>Stock</Button>
                   )}
                   <Button size="small" color="error" onClick={() => r.id && deleteMut.mutate(r.id)}>Delete</Button>
@@ -953,7 +969,7 @@ export default function InventoryPage() {
           total={data?.total ?? 0}
           onPageChange={setPage}
           onPageSizeChange={(s) => { setPageSize(s); setPage(0); }}
-          groupBy={{
+          groupBy={listProductType ? undefined : {
             getKey: (r) =>
               catalogEnabled && r.product_type === "service"
                 ? "service"

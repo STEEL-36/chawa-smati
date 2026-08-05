@@ -4,7 +4,7 @@ import shutil
 import uuid
 import bcrypt
 from datetime import datetime, date, timedelta
-from sqlalchemy import func, or_, desc
+from sqlalchemy import case, func, or_, desc
 from sqlalchemy.orm import aliased
 from database.db import (
     get_session,
@@ -56,7 +56,7 @@ from models.models import (
     Department, Employee, Contract, Attendance,
     LeaveType, LeaveRequest, PayrollRun, Payslip,
     JobPosting, Applicant, Appraisal, ExpenseClaim,
-    ROLES, EXPENSE_CATEGORIES,
+    ROLES, EXPENSE_CATEGORIES, EXPENSE_BUSINESS_LINES,
     CompanyLogo, StaffDocument, LetterTemplate,
     ClaimRouting, DOC_TYPES, RECIPIENT_ROLES, DOCUMENT_AGENDAS,
     normalize_doc_recipient_role,
@@ -221,14 +221,33 @@ def _prod(r):
     p.id = r.id; p.created_at = r.created_at
     return p
 
-def _sale(r):
+def _sale(r, product_type: str | None = None):
+    ptype = str(product_type or "storable").strip().lower() or "storable"
+    if ptype not in ("storable", "service"):
+        ptype = "storable"
     s = Sale(r.product_id, r.product_name, r.quantity,
              r.unit_price, r.unit_cost,
              customer_id=getattr(r, "customer_id", None),
              invoice_id=getattr(r, "invoice_id", None),
-             created_by=r.created_by)
+             created_by=r.created_by,
+             product_type=ptype)
     s.id = r.id; s.created_at = r.created_at
     return s
+
+
+def _sale_product_types(db, product_ids: set[int]) -> dict[int, str]:
+    if not product_ids:
+        return {}
+    rows = (
+        db.query(ProductRow.id, ProductRow.product_type)
+        .filter(ProductRow.id.in_(list(product_ids)))
+        .all()
+    )
+    out: dict[int, str] = {}
+    for pid, ptype in rows:
+        t = str(ptype or "storable").strip().lower() or "storable"
+        out[int(pid)] = t if t in ("storable", "service") else "storable"
+    return out
 
 def _discount_request(r):
     d = DiscountRequest(r.product_id, r.product_name, r.quantity,
@@ -239,7 +258,13 @@ def _discount_request(r):
     return d
 
 def _exp(r):
-    e = Expense(r.title, r.amount, r.category, r.created_by)
+    e = Expense(
+        r.title,
+        r.amount,
+        r.category,
+        r.created_by,
+        business_line=getattr(r, "business_line", None) or "shared",
+    )
     e.id = r.id; e.created_at = r.created_at
     return e
 
@@ -1203,6 +1228,7 @@ class InventoryService:
         if ptype == "service":
             stock = 0
             min_stock = 0
+            cost_price = 0
         with get_session() as db:
             if (
                 db.query(ProductRow)
@@ -1272,11 +1298,15 @@ class InventoryService:
         page_size: int = DEFAULT_PAGE_SIZE,
         stock_bucket: str | None = None,
         exclude_materials: bool = False,
+        product_type: str | None = None,
     ) -> Page:
         oid = _org_id(self._auth)
         page = clamp_page(page)
         page_size = clamp_page_size(page_size)
         offset = (page - 1) * page_size
+        ptype = str(product_type or "").strip().lower() or None
+        if ptype and ptype not in ("storable", "service"):
+            raise ValueError("product_type must be 'storable' or 'service'.")
         with get_session() as db:
             q = (
                 db.query(ProductRow)
@@ -1291,6 +1321,13 @@ class InventoryService:
                     (ProductRow.stock_bucket == "sales")
                     | (ProductRow.stock_bucket.is_(None))
                 )
+            if ptype == "service":
+                q = q.filter(ProductRow.product_type == "service")
+            elif ptype == "storable":
+                q = q.filter(
+                    (ProductRow.product_type == "storable")
+                    | (ProductRow.product_type.is_(None))
+                )
             total = q.count()
             rows = q.offset(offset).limit(page_size).all()
             return Page(items=[_prod(r) for r in rows], total=total, page=page, page_size=page_size)
@@ -1303,9 +1340,13 @@ class InventoryService:
         page_size: int | None = None,
         stock_bucket: str | None = None,
         exclude_materials: bool = False,
+        product_type: str | None = None,
     ):
         oid = _org_id(self._auth)
         q = (query or "").strip().lower()
+        ptype = str(product_type or "").strip().lower() or None
+        if ptype and ptype not in ("storable", "service"):
+            raise ValueError("product_type must be 'storable' or 'service'.")
         with get_session() as db:
             base = db.query(ProductRow).filter_by(organization_id=oid)
             if q:
@@ -1318,6 +1359,13 @@ class InventoryService:
                 base = base.filter(
                     (ProductRow.stock_bucket == "sales")
                     | (ProductRow.stock_bucket.is_(None))
+                )
+            if ptype == "service":
+                base = base.filter(ProductRow.product_type == "service")
+            elif ptype == "storable":
+                base = base.filter(
+                    (ProductRow.product_type == "storable")
+                    | (ProductRow.product_type.is_(None))
                 )
             base = base.order_by(ProductRow.name)
             
@@ -1452,8 +1500,6 @@ class InventoryService:
                 r.name = name.strip()
             if price is not None:
                 r.price = round(float(price), 2)
-            if cost_price is not None:
-                r.cost_price = round(float(cost_price), 2)
             if product_type is not None:
                 ptype = str(product_type).strip().lower()
                 if ptype not in ("storable", "service"):
@@ -1461,6 +1507,7 @@ class InventoryService:
                 r.product_type = ptype
                 if ptype == "service":
                     r.stock_bucket = "sales"
+                    r.cost_price = 0.0
                     # Services do not track stock; clear thresholds without inventing movements.
                     if stock is None:
                         stock = 0
@@ -1469,6 +1516,11 @@ class InventoryService:
             if stock_bucket is not None and (getattr(r, "product_type", "storable") or "storable") != "service":
                 r.stock_bucket = _normalize_stock_bucket(stock_bucket)
             is_service = (getattr(r, "product_type", "storable") or "storable") != "storable"
+            if is_service:
+                # Sell price only — ignore/clear cost for service catalog items.
+                r.cost_price = 0.0
+            elif cost_price is not None:
+                r.cost_price = round(float(cost_price), 2)
             if stock is not None:
                 if is_service and int(stock) != 0:
                     raise ValueError("Stock cannot be set on service products.")
@@ -2102,19 +2154,23 @@ class SalesService:
                 )
             db.commit()
             db.refresh(row)
-            sale = _sale(row)
+            sale = _sale(row, product_type=getattr(prod_row, "product_type", "storable"))
         self._require_sale_journal(sale, created_by=created_by)
         return sale
 
     def get_all(self):
         oid = _org_id(self._auth)
         with get_session() as db:
-            return [
-                _sale(r)
-                for r in db.query(SaleRow)
+            rows = (
+                db.query(SaleRow)
                 .filter_by(organization_id=oid)
                 .order_by(SaleRow.created_at.desc())
                 .all()
+            )
+            types = _sale_product_types(db, {int(r.product_id) for r in rows if r.product_id})
+            return [
+                _sale(r, product_type=types.get(int(r.product_id)))
+                for r in rows
             ]
 
     def count_all(self) -> int:
@@ -2140,13 +2196,35 @@ class SalesService:
             )
             total = q.count()
             rows = q.offset(offset).limit(page_size).all()
-            return Page(items=[_sale(r) for r in rows], total=total, page=page, page_size=page_size)
+            types = _sale_product_types(db, {int(r.product_id) for r in rows if r.product_id})
+            return Page(
+                items=[_sale(r, product_type=types.get(int(r.product_id))) for r in rows],
+                total=total,
+                page=page,
+                page_size=page_size,
+            )
 
     def _sales_aggregates(self) -> dict:
+        return self._sales_aggregates_split()["combined"]
+
+    def _sales_aggregates_split(self) -> dict:
+        """Revenue/profit/count split by product type (inventory vs service) + combined."""
         oid = _org_id(self._auth)
+        empty = {"count": 0, "revenue": 0.0, "profit": 0.0, "max_order": 0.0}
+        out = {
+            "inventory": dict(empty),
+            "service": dict(empty),
+            "combined": dict(empty),
+        }
         with get_session() as db:
-            row = (
+            ptype = func.lower(func.coalesce(ProductRow.product_type, "storable"))
+            line_key = case(
+                (ptype == "service", "service"),
+                else_="inventory",
+            )
+            rows = (
                 db.query(
+                    line_key.label("line"),
                     func.count(SaleRow.id),
                     func.coalesce(func.sum(SaleRow.quantity * SaleRow.unit_price), 0),
                     func.coalesce(
@@ -2154,15 +2232,27 @@ class SalesService:
                     ),
                     func.coalesce(func.max(SaleRow.quantity * SaleRow.unit_price), 0),
                 )
-                .filter_by(organization_id=oid)
-                .one()
+                .outerjoin(ProductRow, ProductRow.id == SaleRow.product_id)
+                .filter(SaleRow.organization_id == oid)
+                .group_by(line_key)
+                .all()
             )
-            return {
-                "count": int(row[0] or 0),
-                "revenue": round(float(row[1] or 0), 2),
-                "profit": round(float(row[2] or 0), 2),
-                "max_order": round(float(row[3] or 0), 2),
+            for line, count, revenue, profit, max_order in rows:
+                key = "service" if str(line or "").strip().lower() == "service" else "inventory"
+                bucket = {
+                    "count": int(count or 0),
+                    "revenue": round(float(revenue or 0), 2),
+                    "profit": round(float(profit or 0), 2),
+                    "max_order": round(float(max_order or 0), 2),
+                }
+                out[key] = bucket
+            out["combined"] = {
+                "count": out["inventory"]["count"] + out["service"]["count"],
+                "revenue": round(out["inventory"]["revenue"] + out["service"]["revenue"], 2),
+                "profit": round(out["inventory"]["profit"] + out["service"]["profit"], 2),
+                "max_order": max(out["inventory"]["max_order"], out["service"]["max_order"]),
             }
+        return out
 
     def total_revenue(self):
         return self._sales_aggregates()["revenue"]
@@ -2173,13 +2263,17 @@ class SalesService:
     def get_recent(self, limit=10):
         oid = _org_id(self._auth)
         with get_session() as db:
-            return [
-                _sale(r)
-                for r in db.query(SaleRow)
+            rows = (
+                db.query(SaleRow)
                 .filter_by(organization_id=oid)
                 .order_by(SaleRow.created_at.desc())
                 .limit(limit)
                 .all()
+            )
+            types = _sale_product_types(db, {int(r.product_id) for r in rows if r.product_id})
+            return [
+                _sale(r, product_type=types.get(int(r.product_id)))
+                for r in rows
             ]
 
     def create_discount_request(self, product_id, quantity, requested_price,
@@ -2246,7 +2340,7 @@ class SalesService:
             r.approved_by = approved_by
             db.commit()
             db.refresh(sale_row)
-            sale = _sale(sale_row)
+            sale = _sale(sale_row, product_type=getattr(product, "product_type", "storable"))
         try:
             self._require_sale_journal(sale, created_by=approved_by)
         except ValueError:
@@ -2292,13 +2386,23 @@ class ExpenseService:
 
     def add_expense(self, title, amount, category,
                     created_by=None, user_role=None,
-                    currency_symbol="$"):
+                    currency_symbol="$", business_line="shared"):
         oid = _org_id(self._auth)
         if not title.strip():
             raise ValueError("Title required.")
         amount = float(amount)
         if amount <= 0:
             raise ValueError("Amount must be > 0.")
+        line = str(business_line or "shared").strip().lower() or "shared"
+        if line not in EXPENSE_BUSINESS_LINES:
+            raise ValueError("business_line must be 'inventory', 'service', or 'shared'.")
+        try:
+            from utils.org_settings import get_workspace_config
+            mode = str((get_workspace_config(oid) or {}).get("mode") or "retail").strip().lower()
+        except Exception:
+            mode = "retail"
+        if mode == "hybrid" and line not in ("inventory", "service"):
+            raise ValueError("Hybrid expenses must specify Inventory or Service.")
 
         if self._limits and created_by:
             allowed, msg = self._limits.check_limit(
@@ -2313,6 +2417,7 @@ class ExpenseService:
                 title=title.strip(),
                 amount=round(amount, 2),
                 category=category,
+                business_line=line,
                 created_by=created_by,
             )
             db.add(row)
@@ -2323,7 +2428,7 @@ class ExpenseService:
                 "expense.create",
                 resource_type="expense",
                 resource_id=str(row.id),
-                details=f"{title.strip()}:{amount}",
+                details=f"{title.strip()}:{amount}:{line}",
             )
             return _exp(row)
 
@@ -2400,6 +2505,43 @@ class ExpenseService:
             )
             return round(float(val or 0), 2)
 
+    def totals_by_business_line(self) -> dict:
+        """Expense totals for inventory / service / shared / combined."""
+        oid = _org_id(self._auth)
+        out = {
+            "inventory": 0.0,
+            "service": 0.0,
+            "shared": 0.0,
+            "combined": 0.0,
+            "inventory_count": 0,
+            "service_count": 0,
+            "shared_count": 0,
+            "combined_count": 0,
+        }
+        with get_session() as db:
+            line_key = func.lower(func.coalesce(ExpenseRow.business_line, "shared"))
+            rows = (
+                db.query(
+                    line_key.label("line"),
+                    func.coalesce(func.sum(ExpenseRow.amount), 0),
+                    func.count(ExpenseRow.id),
+                )
+                .filter(ExpenseRow.organization_id == oid)
+                .group_by(line_key)
+                .all()
+            )
+            for line, amount, count in rows:
+                key = str(line or "shared").strip().lower() or "shared"
+                if key not in ("inventory", "service", "shared"):
+                    key = "shared"
+                out[key] = round(float(amount or 0), 2)
+                out[f"{key}_count"] = int(count or 0)
+            out["combined"] = round(out["inventory"] + out["service"] + out["shared"], 2)
+            out["combined_count"] = (
+                out["inventory_count"] + out["service_count"] + out["shared_count"]
+            )
+        return out
+
     def month_to_date_total(self) -> float:
         oid = _org_id(self._auth)
         today = date.today()
@@ -2440,10 +2582,12 @@ class FinanceService:
         self._hr = hr
 
     def summary(self):
-        sales_agg = self._s._sales_aggregates()
+        sales_split = self._s._sales_aggregates_split()
+        sales_agg = sales_split["combined"]
         rev = sales_agg["revenue"]
         gross = sales_agg["profit"]
-        exp = self._e.total()
+        exp_split = self._e.totals_by_business_line()
+        exp = exp_split["combined"]
         net = round(gross - exp, 2)
         margin = round(net / rev * 100, 2) if rev else 0.0
         n_sales = sales_agg["count"]
@@ -2452,6 +2596,44 @@ class FinanceService:
         max_order = max(sales_agg["max_order"], 1.0)
         transactions = n_sales + n_expenses
         predictor = self.required_profit_predictor()
+
+        def _line_block(sales_key: str, expense_amount: float, expense_count: int) -> dict:
+            s = sales_split[sales_key]
+            line_rev = s["revenue"]
+            line_gross = s["profit"]
+            line_net = round(line_gross - expense_amount, 2)
+            line_margin = round(line_net / line_rev * 100, 2) if line_rev else 0.0
+            return {
+                "revenue": line_rev,
+                "expenses": round(expense_amount, 2),
+                "gross": line_gross,
+                "gross_profit": line_gross,
+                "net": line_net,
+                "margin": line_margin,
+                "sales_count": s["count"],
+                "expense_count": expense_count,
+            }
+
+        by_line = {
+            "inventory": _line_block(
+                "inventory",
+                exp_split["inventory"],
+                exp_split["inventory_count"],
+            ),
+            "service": _line_block(
+                "service",
+                exp_split["service"],
+                exp_split["service_count"],
+            ),
+            "combined": _line_block(
+                "combined",
+                exp_split["combined"],
+                exp_split["combined_count"],
+            ),
+        }
+        # Shared/operating expenses appear only in Combined (not double-counted in lines).
+        by_line["shared_expenses"] = round(exp_split["shared"], 2)
+
         return {
             "revenue": rev,
             "expenses": exp,
@@ -2466,6 +2648,7 @@ class FinanceService:
             "sales_count": n_sales,
             "expense_count": n_expenses,
             "required_profit_predictor": predictor,
+            "by_line": by_line,
         }
 
     def required_profit_predictor(self, required_monthly_expenses=None, profit_buffer_pct: float = 0.0):
@@ -2615,7 +2798,12 @@ class FinanceService:
             "Invalid interval. Use day, week, month, year, or custom."
         )
 
-    def _daily_financial_map(self, start: date, end: date) -> dict[date, dict[str, float]]:
+    def _daily_financial_map(
+        self,
+        start: date,
+        end: date,
+        business_line: str | None = None,
+    ) -> dict[date, dict[str, float]]:
         """Per-day revenue, gross profit, and expenses within inclusive date range."""
         if start > end:
             raise ValueError("Start date must be on or before end date.")
@@ -2627,13 +2815,18 @@ class FinanceService:
         oid = _org_id(self._s._auth)
         start_dt = datetime.combine(start, datetime.min.time())
         end_dt = datetime.combine(end + timedelta(days=1), datetime.min.time())
+        line = str(business_line or "").strip().lower() or None
+        if line in ("both", "all", "combined"):
+            line = None
+        if line and line not in ("inventory", "service"):
+            raise ValueError("business_line must be inventory, service, or combined.")
 
         with get_session() as db:
             # Cast to date so Postgres/SQLite bucket by calendar day consistently.
             sale_day = func.date(SaleRow.created_at)
             exp_day = func.date(ExpenseRow.created_at)
 
-            for d, rev, profit in (
+            sale_q = (
                 db.query(
                     sale_day,
                     func.coalesce(func.sum(SaleRow.quantity * SaleRow.unit_price), 0),
@@ -2649,9 +2842,16 @@ class FinanceService:
                     SaleRow.created_at >= start_dt,
                     SaleRow.created_at < end_dt,
                 )
-                .group_by(sale_day)
-                .all()
-            ):
+            )
+            if line:
+                ptype = func.lower(func.coalesce(ProductRow.product_type, "storable"))
+                sale_q = sale_q.outerjoin(ProductRow, ProductRow.id == SaleRow.product_id)
+                if line == "service":
+                    sale_q = sale_q.filter(ptype == "service")
+                else:
+                    sale_q = sale_q.filter((ptype != "service") | (ptype.is_(None)))
+
+            for d, rev, profit in sale_q.group_by(sale_day).all():
                 if not d:
                     continue
                 key = d if isinstance(d, date) else date.fromisoformat(str(d)[:10])
@@ -2660,16 +2860,21 @@ class FinanceService:
                 out[key]["revenue"] += round(float(rev or 0), 2)
                 out[key]["profit"] += round(float(profit or 0), 2)
 
-            for d, total in (
+            exp_q = (
                 db.query(exp_day, func.coalesce(func.sum(ExpenseRow.amount), 0))
                 .filter(
                     ExpenseRow.organization_id == oid,
                     ExpenseRow.created_at >= start_dt,
                     ExpenseRow.created_at < end_dt,
                 )
-                .group_by(exp_day)
-                .all()
-            ):
+            )
+            if line:
+                # Line P&L uses only expenses tagged to that line (shared stays in Combined).
+                exp_q = exp_q.filter(
+                    func.lower(func.coalesce(ExpenseRow.business_line, "shared")) == line
+                )
+
+            for d, total in exp_q.group_by(exp_day).all():
                 if not d:
                     continue
                 key = d if isinstance(d, date) else date.fromisoformat(str(d)[:10])
@@ -2713,9 +2918,11 @@ class FinanceService:
         interval: str = "day",
         start: date | None = None,
         end: date | None = None,
+        business_line: str | None = None,
     ) -> dict:
         """
         Revenue, gross profit, expenses, and net by day/week/month/year/custom range.
+        Optionally filter to inventory or service line (hybrid).
         """
         key = (interval or "day").strip().lower()
         if key not in ("day", "week", "month", "year", "custom"):
@@ -2723,7 +2930,12 @@ class FinanceService:
                 "Invalid interval. Use day, week, month, year, or custom."
             )
         start_d, end_d = self._resolve_financial_window(key, start, end)
-        daily = self._daily_financial_map(start_d, end_d)
+        line = str(business_line or "combined").strip().lower() or "combined"
+        daily = self._daily_financial_map(
+            start_d,
+            end_d,
+            business_line=None if line in ("combined", "both", "all", "") else line,
+        )
 
         buckets: dict = {}
         for day in sorted(daily.keys()):
@@ -2766,6 +2978,7 @@ class FinanceService:
             "interval": key,
             "start": start_d.isoformat(),
             "end": end_d.isoformat(),
+            "business_line": line if line in ("inventory", "service") else "combined",
             "rows": rows,
             "totals": totals,
         }
@@ -5849,7 +6062,8 @@ class CRMService:
             
             # Fetch sales history
             sale_rows = db.query(SaleRow).filter_by(customer_id=contact_id, organization_id=oid).all()
-            sales = [_sale(r) for r in sale_rows]
+            types = _sale_product_types(db, {int(r.product_id) for r in sale_rows if r.product_id})
+            sales = [_sale(r, product_type=types.get(int(r.product_id))) for r in sale_rows]
             
             # Calculate metrics
             outstanding_balance = round(sum(

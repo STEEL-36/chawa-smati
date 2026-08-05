@@ -15,8 +15,18 @@ export async function fetchExpenseTotals() {
   return data;
 }
 
-export async function addExpense(title: string, amount: number, category: string) {
-  const { data } = await api.post("/expenses", { title, amount, category });
+export async function addExpense(
+  title: string,
+  amount: number,
+  category: string,
+  businessLine: "inventory" | "service" | "shared" = "shared",
+) {
+  const { data } = await api.post("/expenses", {
+    title,
+    amount,
+    category,
+    business_line: businessLine,
+  });
   return data;
 }
 

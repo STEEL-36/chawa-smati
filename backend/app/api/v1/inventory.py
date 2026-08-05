@@ -72,10 +72,14 @@ def list_products(
     page_size: int = Query(25, ge=1, le=200),
     q: str = "",
     stock_bucket: str | None = Query(default=None),
+    product_type: str | None = Query(default=None),
 ):
     bucket = (stock_bucket or "").strip().lower() or None
     if bucket and bucket not in ("sales", "materials"):
         raise HTTPException(status_code=400, detail="stock_bucket must be 'sales' or 'materials'.")
+    ptype = (product_type or "").strip().lower() or None
+    if ptype and ptype not in ("storable", "service"):
+        raise HTTPException(status_code=400, detail="product_type must be 'storable' or 'service'.")
     if q.strip():
         return api_call(
             svc.search_products,
@@ -83,8 +87,15 @@ def list_products(
             page=page,
             page_size=page_size,
             stock_bucket=bucket,
+            product_type=ptype,
         )
-    return api_call(svc.get_page, page=page, page_size=page_size, stock_bucket=bucket)
+    return api_call(
+        svc.get_page,
+        page=page,
+        page_size=page_size,
+        stock_bucket=bucket,
+        product_type=ptype,
+    )
 
 
 @router.post("/products")

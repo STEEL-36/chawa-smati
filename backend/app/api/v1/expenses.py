@@ -20,6 +20,7 @@ class ExpenseIn(BaseModel):
     title: str = Field(min_length=1)
     amount: float = Field(gt=0)
     category: str = "Other"
+    business_line: str = "shared"
 
 
 @router.get("")
@@ -55,6 +56,7 @@ def add_expense(
         created_by=user.id if user else None,
         user_role=getattr(user, "role", None) or "",
         currency_symbol=str(currency),
+        business_line=body.business_line or "shared",
     )
 
 
@@ -66,8 +68,10 @@ def delete_expense(expense_id: int, svc: Annotated[ExpenseService, Depends(get_e
 
 @router.get("/totals")
 def totals(svc: Annotated[ExpenseService, Depends(get_expense_service)]):
+    by_line = api_call(svc.totals_by_business_line)
     return {
         "total": api_call(svc.total),
         "month_to_date": api_call(svc.month_to_date_total),
         "by_category": api_call(svc.by_category),
+        "by_business_line": by_line,
     }

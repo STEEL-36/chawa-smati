@@ -1473,6 +1473,24 @@ def ensure_product_stock_bucket_column():
             conn.execute(text("UPDATE products SET stock_bucket = 'sales' WHERE stock_bucket IS NULL"))
 
 
+def ensure_expense_business_line_column():
+    """Additive expenses.business_line: inventory | service | shared (default shared)."""
+    with engine.begin() as conn:
+        if not _table_exists(conn, "expenses"):
+            return
+        cols = _table_columns(conn, "expenses")
+        if "business_line" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE \"expenses\" ADD COLUMN business_line VARCHAR(20) "
+                    "DEFAULT 'shared' NOT NULL"
+                )
+            )
+            conn.execute(
+                text("UPDATE expenses SET business_line = 'shared' WHERE business_line IS NULL")
+            )
+
+
 def ensure_job_card_workflow_column():
     """Additive service_job_cards.workflow_json for industry process stage/checklist."""
     with engine.begin() as conn:

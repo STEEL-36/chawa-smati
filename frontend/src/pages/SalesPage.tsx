@@ -1,18 +1,23 @@
 import { useMemo, useState } from "react";
 import {
-  Alert, Autocomplete, Box, Button, Divider, Stack, TextField, Typography,
+  Alert, Autocomplete, Box, Button, Chip, Divider, Stack, TextField,
+  ToggleButton, ToggleButtonGroup, Typography,
 } from "@mui/material";
 import { Link as RouterLink } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import PageHeader from "@/components/PageHeader";
 import DataTable, { dayGroupKey } from "@/components/DataTable";
 import { KpiGrid } from "@/components/KpiCard";
+import { useWorkspacePack } from "@/hooks/useWorkspacePack";
 import { createDiscountRequest, createSale, fetchSales, fetchSalesProducts, Sale } from "@/services/sales";
 import { Product } from "@/services/inventory";
 import { approveSettlement, fetchRestaurant } from "@/services/restaurant";
+import { fetchServicesFlags } from "@/services/settings";
 import { useAuthStore } from "@/store/authStore";
 import { apiErrorMessage, formatDate, formatMoney } from "@/utils/format";
 import { invalidateAfterRestaurantSettlement, invalidateAfterSale } from "@/utils/queryInvalidation";
+
+type SaleCatalogType = "storable" | "service";
 
 function saleProfit(r: Sale): number {
   if (r.profit != null) return Number(r.profit);
@@ -33,8 +38,21 @@ export default function SalesPage() {
     || bt.includes("food");
   const canCashierDesk = isRestaurant && ["restaurant_cashier", "admin", "manager"].includes(role);
 
+  const { inventoryMode, workflow } = useWorkspacePack();
+  const servicesFlagsQ = useQuery({
+    queryKey: ["settings", "services"],
+    queryFn: fetchServicesFlags,
+    staleTime: 60_000,
+  });
+  const catalogEnabled = Boolean(servicesFlagsQ.data?.catalog);
+  const serviceOnly = inventoryMode === "none";
+  const preferService = serviceOnly || Boolean((workflow as { prefer_service_products?: boolean })?.prefer_service_products);
+  // Service-only / inventory_mode=none: sell services only. Mixed catalogs: show Inventory | Service.
+  const showSaleTypeToggle = catalogEnabled && !serviceOnly;
+
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
+  const [saleTypePick, setSaleTypePick] = useState<SaleCatalogType | null>(null);
   const [productId, setProductId] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [unitPrice, setUnitPrice] = useState("");
@@ -43,6 +61,16 @@ export default function SalesPage() {
   const [ticketFilter, setTicketFilter] = useState<"pending" | "approved" | "all">("pending");
   const [saleMsg, setSaleMsg] = useState<{ type: "success" | "error" | "info"; text: string } | null>(null);
   const [formErr, setFormErr] = useState("");
+
+  const saleType: SaleCatalogType = !catalogEnabled
+    ? "storable"
+    : serviceOnly
+      ? "service"
+      : (saleTypePick ?? (preferService ? "service" : "storable"));
+  const sellingService = saleType === "service";
+  // Always "Service(s)" in Sales — users sell the services they offer (not industry nicknames).
+  const serviceLabel = "Service";
+  const servicePlural = "Services";
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["sales", page + 1, pageSize],
@@ -56,8 +84,8 @@ export default function SalesPage() {
   });
 
   const productsQ = useQuery({
-    queryKey: ["sales", "products", "sales-form"],
-    queryFn: () => fetchSalesProducts(1, 200),
+    queryKey: ["sales", "products", "sales-form", saleType],
+    queryFn: () => fetchSalesProducts(1, 200, "", saleType),
     enabled: !isRestaurant,
   });
 
@@ -68,14 +96,27 @@ export default function SalesPage() {
   );
 
   const stockHint = selected
-    ? selected.product_type === "service"
-      ? `Service (no stock)  ·  List price: ${formatMoney(selected.price)}`
+    ? sellingService
+      ? `${serviceLabel} (no stock)  ·  List price: ${formatMoney(selected.price)}`
       : `In stock: ${selected.stock}  ·  List price: ${formatMoney(selected.price)}${
           selected.is_low_stock || (selected.min_stock != null && selected.stock <= selected.min_stock)
             ? "  (low stock)"
             : ""
         }`
     : "";
+
+  const resetPickedItem = () => {
+    setProductId("");
+    setUnitPrice("");
+    setDiscPrice("");
+    setFormErr("");
+  };
+
+  const onSaleTypeChange = (_: React.MouseEvent<HTMLElement>, next: SaleCatalogType | null) => {
+    if (!next || next === saleType) return;
+    setSaleTypePick(next);
+    resetPickedItem();
+  };
 
   const onPickProduct = (id: string) => {
     setProductId(id);
@@ -85,7 +126,7 @@ export default function SalesPage() {
 
   const createMut = useMutation({
     mutationFn: () => {
-      if (!productId) throw new Error("Select a product.");
+      if (!productId) throw new Error(sellingService ? `Select a ${serviceLabel.toLowerCase()}.` : "Select a product.");
       const qty = Number(quantity);
       if (!(qty > 0)) throw new Error("Quantity must be greater than 0.");
       return createSale(Number(productId), qty, unitPrice ? Number(unitPrice) : undefined);
@@ -101,7 +142,10 @@ export default function SalesPage() {
         && !("total_revenue" in (res as object));
       setSaleMsg(isDiscountReq
         ? { type: "info", text: "Discount request submitted for approval. Stock was not changed." }
-        : { type: "success", text: "Sale recorded." });
+        : {
+          type: "success",
+          text: sellingService ? `${serviceLabel} sale recorded.` : "Inventory sale recorded.",
+        });
     },
     onError: (err) => {
       setFormErr(apiErrorMessage(err));
@@ -219,8 +263,35 @@ export default function SalesPage() {
         <Box sx={{ p: 2, border: 1, borderColor: "divider", borderRadius: 2, mb: 3 }}>
           <Typography fontWeight={700} sx={{ mb: 1 }}>Record a Sale</Typography>
           <Stack spacing={1.5}>
+            {showSaleTypeToggle ? (
+              <Box>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 0.75 }}>
+                  What are you selling?
+                </Typography>
+                <ToggleButtonGroup
+                  exclusive
+                  size="small"
+                  color="primary"
+                  value={saleType}
+                  onChange={onSaleTypeChange}
+                >
+                  <ToggleButton value="storable">Inventory</ToggleButton>
+                  <ToggleButton value="service">{serviceLabel}</ToggleButton>
+                </ToggleButtonGroup>
+              </Box>
+            ) : (
+              <Typography variant="body2" color="text.secondary">
+                {serviceOnly
+                  ? `Service-only workspace — selling from ${servicePlural}.`
+                  : catalogEnabled
+                    ? `Selling ${sellingService ? servicePlural.toLowerCase() : "inventory"}.`
+                    : "Selling inventory products."}
+              </Typography>
+            )}
             <Autocomplete
+              key={saleType}
               options={products}
+              loading={productsQ.isLoading}
               getOptionLabel={(p) => `${p.name} — ${formatMoney(p.price)}`}
               filterOptions={(opts, { inputValue }) => {
                 const q = inputValue.trim().toLowerCase();
@@ -231,7 +302,17 @@ export default function SalesPage() {
               onChange={(_e, value) => onPickProduct(value ? String(value.id) : "")}
               isOptionEqualToValue={(a, b) => a.id === b.id}
               renderInput={(params) => (
-                <TextField {...params} label="Product" required fullWidth />
+                <TextField
+                  {...params}
+                  label={sellingService ? serviceLabel : "Inventory product"}
+                  required
+                  fullWidth
+                  helperText={
+                    sellingService
+                      ? `Choose from ${servicePlural}`
+                      : "Choose from Inventory (stocked items)"
+                  }
+                />
               )}
             />
             {stockHint && <Typography variant="caption" color="text.secondary">{stockHint}</Typography>}
@@ -246,7 +327,7 @@ export default function SalesPage() {
                 onClick={() => createMut.mutate()}
                 disabled={!productId || createMut.isPending}
               >
-                Record Sale
+                {sellingService ? `Record ${serviceLabel} Sale` : "Record Inventory Sale"}
               </Button>
               <Button size="small" variant="text" onClick={() => setShowDiscount((v) => !v)}>
                 {showDiscount ? "Hide discount request" : "Request discount"}
@@ -278,6 +359,18 @@ export default function SalesPage() {
       <DataTable<Sale>
         columns={[
           { id: "product_name", label: "Product" },
+          {
+            id: "product_type",
+            label: "Type",
+            render: (r) => (
+              <Chip
+                size="small"
+                label={r.product_type === "service" ? "Service" : "Inventory"}
+                color={r.product_type === "service" ? "info" : "default"}
+                variant="outlined"
+              />
+            ),
+          },
           { id: "quantity", label: "Qty", align: "right" },
           { id: "unit_price", label: "Unit price", align: "right", render: (r) => formatMoney(r.unit_price) },
           {

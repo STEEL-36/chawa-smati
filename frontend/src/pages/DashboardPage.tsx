@@ -37,6 +37,7 @@ export default function DashboardPage() {
   const [selectedDay, setSelectedDay] = useState(todayIso);
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
+  const [finLine, setFinLine] = useState<"inventory" | "service" | "combined">("combined");
   const { canAccess, profile } = useAuthStore();
   const currency = profile?.currency || "USD";
   const summaryQ = useDashboardSummary();
@@ -45,6 +46,13 @@ export default function DashboardPage() {
   const seriesQ = useDashboardSeries();
   const invSummaryQ = useInventorySummary();
   const topProductsQ = useTopProducts();
+  const workspaceQ = useQuery({
+    queryKey: ["settings", "workspace"],
+    queryFn: fetchWorkspaceConfig,
+    staleTime: 60_000,
+  });
+  const workspaceMode = String(workspaceQ.data?.mode || "retail").toLowerCase();
+  const isHybrid = workspaceMode === "hybrid";
   const finReportQ = useFinancialReport({
     interval: finInterval,
     start:
@@ -59,6 +67,7 @@ export default function DashboardPage() {
         : finInterval === "day"
           ? selectedDay
           : undefined,
+    business_line: isHybrid ? finLine : "combined",
   });
 
   const summaryRaw = summaryQ.data as Record<string, unknown> | undefined;
@@ -107,11 +116,6 @@ export default function DashboardPage() {
     custom: "Custom",
   };
 
-  const workspaceQ = useQuery({
-    queryKey: ["settings", "workspace"],
-    queryFn: fetchWorkspaceConfig,
-    staleTime: 60_000,
-  });
   const servicesFlagsQ = useQuery({
     queryKey: ["settings", "services"],
     queryFn: fetchServicesFlags,
@@ -125,7 +129,6 @@ export default function DashboardPage() {
     enabled: processEnabled && jobCardsOn && workspaceQ.data?.process?.entity === "job_card",
     staleTime: 30_000,
   });
-  const workspaceMode = String(workspaceQ.data?.mode || "retail");
   const inventoryMode = String(workspaceQ.data?.inventory_mode || "sales");
   const dashPack = workspaceQ.data?.dashboard || {};
   const processLabel = String(workspaceQ.data?.process?.label || "");
@@ -134,14 +137,21 @@ export default function DashboardPage() {
     || [];
   const hideWidgetList = (dashPack.hide_widgets || []).map(String);
   const dashEmphasis = String(dashPack.emphasis || "retail");
+  const totalProducts = Number(inv?.total_products ?? 0);
+  const goodSkus = Number(
+    inv?.good_skus ?? Math.max(0, totalProducts - Number(inv?.low_stock_count ?? inv?.low_stock ?? 0)),
+  );
+  const stockHealthPct = totalProducts > 0 ? (goodSkus / totalProducts) * 100 : 0;
 
   // Soft adaptation: pack hide_widgets + service / no-inventory prioritize revenue over stock.
   const topKpis = useMemo(() => {
     const hide = new Set(hideWidgetList);
     const stock = {
       label: inventoryMode === "internal" ? "Parts health" : "Stock health",
-      value: `${Number(inv?.good_skus ?? Math.max(0, (inv?.total_products ?? 0) - (inv?.low_stock_count ?? inv?.low_stock ?? 0)))} / ${inv?.total_products ?? 0}`,
-      hint: inventoryMode === "internal" ? "Parts in good stock / total" : "Good SKUs / total products",
+      value: `${stockHealthPct.toFixed(1)}%`,
+      hint: inventoryMode === "internal"
+        ? `${goodSkus} / ${totalProducts} parts in good stock`
+        : `${goodSkus} / ${totalProducts} good SKUs`,
       color: "success.main",
       _key: "stock",
     };
@@ -208,34 +218,56 @@ export default function DashboardPage() {
     return ordered
       .filter((i) => !hide.has(i._key))
       .map(({ _key, ...rest }) => rest);
-  }, [s, inv, currency, workspaceMode, inventoryMode, hideWidgetList.join(","), dashEmphasis, JSON.stringify(dashPack.priority || []), (dashPack as { custom_layout?: boolean }).custom_layout]);
+  }, [s, currency, workspaceMode, inventoryMode, hideWidgetList.join(","), dashEmphasis, JSON.stringify(dashPack.priority || []), (dashPack as { custom_layout?: boolean }).custom_layout, stockHealthPct, goodSkus, totalProducts]);
 
-  const financeKpis = [
-    {
-      label: "Revenue",
-      value: money(s?.revenue ?? 0),
-      hint: `${s?.sales_count ?? 0} sale records`,
-      color: "success.main",
-    },
-    {
-      label: "Expenses",
-      value: money(s?.expenses ?? 0),
-      hint: `${s?.expense_count ?? 0} expense entries`,
-      color: "error.main",
-    },
-    {
-      label: "Net after expenses",
-      value: money(s?.net ?? 0),
-      hint: "Gross profit − expenses",
-      color: (s?.net ?? 0) >= 0 ? "info.main" : "error.main",
-    },
-    {
-      label: "Net margin",
-      value: `${Number(s?.margin ?? 0).toFixed(1)}%`,
-      hint: "Net after expenses / revenue",
-      color: "primary.main",
-    },
-  ];
+  const byLineRaw = (summaryRaw?.by_line ?? null) as Record<string, unknown> | null;
+  const lineBlock = (key: "inventory" | "service" | "combined") =>
+    (byLineRaw?.[key] ?? null) as Record<string, number> | null;
+  const sharedExpenses = Number(byLineRaw?.shared_expenses ?? 0);
+  const lineFinanceKpis = (line: "inventory" | "service" | "combined", title: string) => {
+    const b = lineBlock(line);
+    return {
+      title,
+      items: [
+        {
+          label: "Revenue",
+          value: money(b?.revenue ?? (line === "combined" ? s?.revenue ?? 0 : 0)),
+          hint: `${b?.sales_count ?? (line === "combined" ? s?.sales_count ?? 0 : 0)} sale records`,
+          color: "success.main",
+        },
+        {
+          label: "Expenses",
+          value: money(b?.expenses ?? (line === "combined" ? s?.expenses ?? 0 : 0)),
+          hint: line === "combined"
+            ? `${b?.expense_count ?? s?.expense_count ?? 0} expense entries (includes Both)`
+            : `${b?.expense_count ?? 0} tagged to ${title.toLowerCase()}`,
+          color: "error.main",
+        },
+        {
+          label: "Net after expenses",
+          value: money(b?.net ?? (line === "combined" ? s?.net ?? 0 : 0)),
+          hint: "Gross profit − expenses",
+          color: (b?.net ?? (line === "combined" ? s?.net ?? 0 : 0)) >= 0 ? "info.main" : "error.main",
+        },
+        {
+          label: "Net margin",
+          value: `${Number(b?.margin ?? (line === "combined" ? s?.margin ?? 0 : 0)).toFixed(1)}%`,
+          hint: "Net after expenses / revenue",
+          color: "primary.main",
+        },
+      ],
+    };
+  };
+
+  const financeLineLabels: Record<"inventory" | "service" | "combined", string> = {
+    inventory: "Inventory",
+    service: "Service",
+    combined: "Combined",
+  };
+  const financeKpis = lineFinanceKpis(
+    isHybrid ? finLine : "combined",
+    financeLineLabels[isHybrid ? finLine : "combined"],
+  ).items;
 
   return (
     <div>
@@ -295,10 +327,36 @@ export default function DashboardPage() {
       )}
 
       <KpiGrid items={topKpis} />
-      <Typography variant="subtitle2" color="text.secondary" sx={{ mt: 1, mb: 0.5 }}>
-        Finance snapshot
-      </Typography>
+      <Stack
+        direction={{ xs: "column", sm: "row" }}
+        justifyContent="space-between"
+        alignItems={{ xs: "flex-start", sm: "center" }}
+        spacing={1}
+        sx={{ mt: 1, mb: 0.5 }}
+      >
+        <Typography variant="subtitle2" color="text.secondary">
+          Finance snapshot{isHybrid ? ` — ${financeLineLabels[finLine]}` : ""}
+        </Typography>
+        {isHybrid && (
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            color="primary"
+            value={finLine}
+            onChange={(_, v) => v && setFinLine(v)}
+          >
+            <ToggleButton value="inventory" sx={{ textTransform: "none" }}>Inventory</ToggleButton>
+            <ToggleButton value="service" sx={{ textTransform: "none" }}>Service</ToggleButton>
+            <ToggleButton value="combined" sx={{ textTransform: "none" }}>Combined</ToggleButton>
+          </ToggleButtonGroup>
+        )}
+      </Stack>
       <KpiGrid items={financeKpis} />
+      {isHybrid && finLine === "combined" && sharedExpenses > 0 && (
+        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
+          Shared (“Both”) expenses {money(sharedExpenses)} are included in Combined.
+        </Typography>
+      )}
 
       <Card sx={{ mb: 1.5 }}>
         <CardContent>
@@ -335,6 +393,22 @@ export default function DashboardPage() {
               ))}
             </ToggleButtonGroup>
           </Stack>
+
+          {isHybrid && (
+            <Stack direction="row" spacing={1} sx={{ mb: 1.5 }} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Typography variant="caption" color="text.secondary">Business line</Typography>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={finLine}
+                onChange={(_, v) => v && setFinLine(v)}
+              >
+                <ToggleButton value="inventory" sx={{ textTransform: "none" }}>Inventory</ToggleButton>
+                <ToggleButton value="service" sx={{ textTransform: "none" }}>Service</ToggleButton>
+                <ToggleButton value="combined" sx={{ textTransform: "none" }}>Combined</ToggleButton>
+              </ToggleButtonGroup>
+            </Stack>
+          )}
 
           {finInterval === "day" && (
             <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mb: 2 }}>

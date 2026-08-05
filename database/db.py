@@ -321,6 +321,8 @@ class ExpenseRow(Base):
     title = Column(String(300), nullable=False)
     amount = Column(Float, nullable=False)
     category = Column(String(100), nullable=False)
+    # Hybrid P&L: inventory | service | shared (default shared → Combined only)
+    business_line = Column(String(20), nullable=False, default="shared", server_default="shared")
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.now)
 
@@ -1350,6 +1352,7 @@ def init_db():
         ensure_product_stock_bucket_column,
         ensure_job_card_workflow_column,
         ensure_business_platform_tables,
+        ensure_expense_business_line_column,
     )
 
     # Legacy schema upgrades are SQLite-specific. Skip them on PostgreSQL.
@@ -1377,6 +1380,7 @@ def init_db():
     ensure_product_stock_bucket_column()
     ensure_job_card_workflow_column()
     ensure_business_platform_tables()
+    ensure_expense_business_line_column()
     ensure_postgres_rls()
     ensure_platform_saas_tables()
 
